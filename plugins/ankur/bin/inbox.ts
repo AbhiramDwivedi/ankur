@@ -8,6 +8,8 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CliError, commonDir, configOf, flat, listOf, readText, refuse, sharedDir, str, usage, need } from './core.ts'
 import { CODE_WORDS } from './inbox-words.ts'
+import { engineCloseCounts, runFinished } from './run-end.ts'
+import { appendDecision } from './factory/log.ts'
 import { readJsonl, withLock, writeJsonAtomic } from './lock.ts'
 import { proofTranscriptRoot, readProofFile } from './transcripts.ts'
 import type { Flags, Obj } from './core.ts'
@@ -552,6 +554,62 @@ export const typedAtOf = (resolve: Obj): number | undefined => TYPED_AT.get(reso
  * proof). An unverified row counts as absent: the item is open, with `reopened` saying why. The first verified row wins, except that a
  * reply-proved winner is replaced by a later reply-proved row on a newer reply written before any applied op (the client's correction).
  */
+// The engine closes an item when the run ends: only a non-blocking item, only as a dismissal, only by a row of the item's own session.
+// It never counts as the client's approve, so no approval or install proof reads it as one.
+// Checked at read time, so a row written by any other caller (a node script, a hand-written line) counts only when the run really ended:
+// the item's session plan has crews and every one is merged or dropped, and the row is not older than the plan's last write (the last
+// merge's patchPlan, which closeSessionItems follows at once). A later client or pm row overrides it (see verifiedItems).
+function engineCloseFails(repo: string, it: Item, r: Obj): string {
+  const session = String(it.open.session)
+  const common = commonOf(repo)
+  if (common === null || !/^[A-Za-z0-9._-]+$/.test(session)) return 'the session run dir cannot be found'
+  const planFile = `${common}/ankur/${session}/plan.json`
+  let plan: unknown
+  let planMtimeMs: number
+  try {
+    plan = JSON.parse(readFileSync(planFile, 'utf8'))
+    planMtimeMs = statSync(planFile).mtimeMs
+  } catch {
+    return `the plan of session ${session} cannot be read, so the run is not known to have ended`
+  }
+  return engineCloseCounts({ plan, planMtimeMs, item: { blocking: it.blocking, session: it.open.session, openTs: it.open.ts }, row: r })
+}
+
+// At run end: one `resolve` row, by the engine, for each open non-blocking item the session raised. Appends only; a blocking item and
+// another session's item stay open. Returns the ids closed.
+export function closeSessionItems(repo: string, dir: string): string[] {
+  const session = sessionOf(dir)
+  const S = sharedDir(repo)
+  const closed: string[] = []
+  withLock(S, 'inbox', () => {
+    for (const [id, it] of verifiedItems(repo)) {
+      if (it.resolve !== null || it.blocking || it.open.session !== session) continue
+      const op: Obj = { v: 1, op: 'resolve', id, ts: new Date().toISOString(), session, decision: 'dismiss', by: 'engine', note: 'the run ended: every crew of its plan merged or dropped', quote: null }
+      if (engineCloseFails(repo, it, op) !== '') continue // an item raised after the run ended stays open: the row would not count
+      appendFileSync(`${S}/inbox.jsonl`, JSON.stringify(op) + '\n')
+      closed.push(id)
+    }
+  })
+  return closed
+}
+
+/**
+ * The one close at run end, called after every plan write that can make the plan all merged or dropped (a merge, mark-merged). When the
+ * plan is finished it closes the session's open non-blocking items and logs a decision line. A failure only logs a line; the plan
+ * write it follows is never undone.
+ */
+export function closeIfRunEnded(repo: string, dir: string, plan: unknown): string[] {
+  if (!runFinished(plan)) return []
+  try {
+    const closed = closeSessionItems(repo, dir)
+    if (closed.length > 0) appendDecision(dir, `run ended: closed ${closed.length} open non-blocking inbox item${closed.length === 1 ? '' : 's'} | ${closed.join(', ')}`)
+    return closed
+  } catch (e) {
+    appendDecision(dir, `inbox items not closed at run end | ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`)
+    return []
+  }
+}
+
 export function verifiedItems(repo: string): Map<string, Item> {
   // (the time of the typed line behind a counted resolve row is kept in typedAtOf, never in the row)
   const items = fold(readJsonl(`${sharedDir(repo)}/inbox.jsonl`).rows)
@@ -589,13 +647,16 @@ export function verifiedItems(repo: string): Map<string, Item> {
     // applied op, replaces it (a correction); any other counted row is final
     let wonReplyAt: number | null = null
     let won = false
+    let engineWon = false // the counted row is the engine's: any later row that counts (client or pm) replaces it
     for (const [i, r] of it.rows.entries()) {
-      if (won && (wonReplyAt === null || r.proof !== 'reply' || r.by !== 'client' || it.ranBefore[i])) continue
+      if (won && !engineWon && (wonReplyAt === null || r.proof !== 'reply' || r.by !== 'client' || it.ranBefore[i])) continue
+      if (engineWon && r.by === 'engine') continue
       let unbound = false
       let why = ''
       let proven: string | null = null
       let typedAt: number | null = null
-      if (r.by !== 'client' && r.by !== 'pm') why = `the row says by ${JSON.stringify(r.by)}, not client or pm`
+      if (r.by === 'engine') why = engineCloseFails(repo, it, r)
+      else if (r.by !== 'client' && r.by !== 'pm') why = `the row says by ${JSON.stringify(r.by)}, not client, pm or engine`
       else if (r.by === 'pm' && KINDS[kind]?.by !== 'any') why = `${kind} is resolved by the client, not by pm`
       else if (r.by === 'pm') why = ''
       else {
@@ -647,7 +708,7 @@ export function verifiedItems(repo: string): Map<string, Item> {
           if (norm(String(r.note ?? '')) !== '') unbound = true
         }
       }
-      if (won) {
+      if (won && !engineWon) {
         // a correction counts only on its own proof, on a reply newer than the one behind the row it replaces (one use per reply)
         if (why !== '' || proven === null || typedAt === null || !(typedAt > (wonReplyAt as number))) continue
       }
@@ -659,6 +720,7 @@ export function verifiedItems(repo: string): Map<string, Item> {
         else delete it.noteUnbound
         it.reopened = undefined
         won = true
+        engineWon = r.by === 'engine'
         wonReplyAt = r.proof === 'reply' && r.by === 'client' && proven !== null && typedAt !== null ? typedAt : null
         continue
       }
@@ -1043,7 +1105,8 @@ function resolveItem(f: Flags): Obj {
     const it = verifiedItems(repo).get(id)
     if (it === undefined) throw refuse({ error: `no such item: ${id}` })
     // a reply-proved resolve can be corrected by a later reply to a later message that names the item, until its action runs
-    const before = it.resolve
+    // the engine's run-end dismissal is not a client answer: the client may still answer the item, and that row replaces it
+    const before = it.resolve?.by === 'engine' ? null : it.resolve
     if (before !== null && !(reply && before.proof === 'reply' && before.by === 'client' && typedAtOf(before) !== undefined)) throw refuse({ error: `${id} is already resolved` })
     if (before !== null) {
       const ran = actionRan(repo, dir, it, session)

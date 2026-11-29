@@ -1,17 +1,16 @@
 import type { El } from '../view.tsx'
 import { countsOf, timeline } from '../view.tsx'
 import type { FloorView } from '../types.ts'
-import { GLYPH, HOTKEY, TONE, WIDTH } from '../style.ts'
-import { TEXT } from '../text.ts'
+import { HOTKEY, TONE, WIDTH } from '../style.ts'
+import { TEXT, cutAtWord } from '../text.ts'
 
 // Cells a string takes: one per character (code point), as the engine counts them.
 const cells = (s: string) => [...s].length
 
-// The goal as far as `room` cells allow: whole, cut with `…`, or null below BAND_MIN_GOAL.
+// The title as far as `room` cells allow, never over TITLE_MAX: whole, cut at a word with `…`, or null below BAND_MIN_GOAL.
 function fitGoal(goal: string, room: number): string | null {
-  if (cells(goal) <= room) return goal
   if (room < WIDTH.BAND_MIN_GOAL) return null
-  return `${[...goal].slice(0, room - 1).join('').trimEnd()}${GLYPH.ellipsis}`
+  return cutAtWord(goal, Math.min(room, WIDTH.TITLE_MAX))
 }
 
 // Cells the band has, from AbovePrompt's props: bodyColumns, which is the column less the engine's mark.
@@ -19,8 +18,17 @@ export const bandColumns = (props: { bodyColumns?: number }): number =>
   props.bodyColumns ?? WIDTH.BAND_FALLBACK_COLUMNS - WIDTH.BAND_MARK
 
 // One line: name, goal, stage timeline, counts, the Floor key. The goal takes what the rest leaves and is the only part cut.
-export function band(el: El, v: FloorView, onOpen: () => void, columns: number) {
+export function band(el: El, v: FloorView, onOpen: () => void, columns: number, floorKey: string) {
   const { Box, Text, Button } = el
+  // a run that is over draws one dim line and the Floor key: no timeline, no counts
+  if (v.finishedAt !== null) {
+    return (
+      <Box flexDirection="row" gap={WIDTH.BAND_GAP}>
+        <Text dimColor wrap="truncate-end">{TEXT.band.lastFinished(v.finishedAt.slice(0, 10))}</Text>
+        <Box flexShrink={0}><Button key={floorKey} plain hotkey={HOTKEY.band.floor} onPress={onOpen}>{TEXT.band.floor}</Button></Box>
+      </Box>
+    )
+  }
   const n = countsOf(v)
   const allMerged = n.total > 0 && n.merged === n.total
   const tail: { key: string; text: string; tone?: typeof TONE.attention; bold?: boolean }[] = [
@@ -54,7 +62,7 @@ export function band(el: El, v: FloorView, onOpen: () => void, columns: number) 
       {showName && <Box flexShrink={0}><Text bold>{TEXT.band.name}</Text></Box>}
       {goal !== null && <Text dimColor wrap="truncate-end">{goal}</Text>}
       {shown.map(t => <Box key={t.key} flexShrink={0}><Text color={t.tone} bold={t.bold}>{t.text}</Text></Box>)}
-      <Box flexShrink={0}><Button key="floor" plain hotkey={HOTKEY.band.floor} onPress={onOpen}>{TEXT.band.floor}</Button></Box>
+      <Box flexShrink={0}><Button key={floorKey} plain hotkey={HOTKEY.band.floor} onPress={onOpen}>{TEXT.band.floor}</Button></Box>
     </Box>
   )
 }

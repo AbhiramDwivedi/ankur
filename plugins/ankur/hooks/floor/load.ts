@@ -2,7 +2,10 @@
 // FloorView the band and the pane draw. events.jsonl is read by byte ranges from where the last poll
 // stopped, so a poll costs one stat when nothing changed and only the new lines when something did.
 import { createReducer, type Plan, type PlanCrew, type Reducer, type Crew } from './reduce.ts'
-import { renderMermaidAscii } from './vendor/zombie-mermaid.js'
+import { engineCloseCounts, runFinished } from '../../bin/run-end.ts'
+import { renderMermaidAscii, type AsciiRenderOptions } from './vendor/zombie-mermaid.js'
+import { agentLabel, agentRole, agentWords, cutAtWord, isAgentId, TEXT, withoutGoalId } from './text.ts'
+import { GLYPH, WIDTH } from './style.ts'
 import type { AdrView, CrewView, DecisionView, DiagramView, FloorView, NeedView } from './types.ts'
 
 // The slice of $.fs the loader uses; the hook hands it `$.fs`.
@@ -14,11 +17,14 @@ export interface Fs {
 }
 
 const CHUNK = 1024 * 1024
-const DECISIONS_TAIL = 256 * 1024
+const HEAD_BLOCK = 64 * 1024
+// large enough that a run's whole decisions.md is read, so the row count the pane gives is the file's own
+const DECISIONS_TAIL = 8 * 1024 * 1024
 const INBOX_TAIL = 2 * 1024 * 1024
 
-export const emptyView = (error: string | null = null): FloorView => ({
-  source: 'none', dir: null, goal: null, loadedAt: 0, eventLines: 0,
+// loadedAt stays 0 until something has read: a read that found no run, or failed, passes the time it read at.
+export const emptyView = (error: string | null = null, now = 0): FloorView => ({
+  source: 'none', dir: null, goal: null, loadedAt: now, eventLines: 0, finishedAt: null,
   crews: [], needs: [], decisions: [], adrs: [], diagrams: [], error,
 })
 
@@ -99,6 +105,45 @@ const num = (v: unknown): number | null => {
 }
 const s = (v: unknown): string | null => (typeof v === 'string' ? v : null)
 
+// The run's short title: the newest plan.goals entry whose first line is `# Goal <id>: <text>`, else plan.goal; cut at the first
+// ` (` or `;`, a leading `ankur ` dropped, capped at a word boundary.
+export function shortTitle(plan: Pick<Plan, 'goal' | 'goals'>): string | null {
+  let text: string | null = null
+  for (const g of [...plan.goals].reverse()) {
+    text = goalHeading(g.goal ?? '')
+    if (text !== null) break
+  }
+  text ??= plan.goal
+  return text === null ? null : shortened(text)
+}
+
+// The text of a goal entry's first line `# Goal <id>: <text>`, or null when it has no such line.
+const goalHeading = (goal: string): string | null => /^# Goal [^:\n]+: *(.+)$/m.exec(goal.split('\n')[0] ?? '')?.[1] ?? null
+
+const shortened = (text: string): string | null => {
+  const cut = text.split(/ \(|;/)[0]!.replace(/^ankur\s+/i, '').trim()
+  return cut === '' ? null : cutAtWord(cut, WIDTH.TITLE_LOAD_MAX)
+}
+
+// A crew's goal for the detail: when it equals a plan.goals id, that goal's short title; any other goal as it is.
+function crewGoal(goal: string | null, goals: Pick<Plan, 'goals'>['goals']): string | null {
+  const entry = goal === null ? undefined : goals.find(g => g.id === goal)
+  return entry === undefined ? goal : shortened(goalHeading(entry.goal) ?? entry.goal) ?? goal
+}
+
+// A repo path pattern as a regex: `**` crosses folders, `*` and `?` stay inside one.
+function globRegex(glob: string): RegExp {
+  const body = slash(glob).replace(/^\.\//, '').replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*\*\/?|\*|\?/g, m => (m === '*' ? '[^/]*' : m === '?' ? '[^/]' : m === '**' ? '.*' : '(?:.*/)?'))
+  return new RegExp(`^${body}$`)
+}
+
+// The ADR files a plan crew owns (an exact repo path, or a glob that covers the file), in number order.
+function ownedAdrs(all: AdrView[], adrDir: string, owns: string[]): AdrView[] {
+  const patterns = owns.map(globRegex)
+  return all.filter(a => patterns.some(p => p.test(`${adrDir}/${a.file}`)))
+}
+
 function planOf(raw: Record<string, unknown>): Plan {
   const crews: PlanCrew[] = (Array.isArray(raw.crews) ? raw.crews : []).flatMap((c: Record<string, unknown>) =>
     typeof c?.slug === 'string'
@@ -115,7 +160,11 @@ function planOf(raw: Record<string, unknown>): Plan {
   return {
     goal: s(raw.goal), version: num(raw.version),
     approval: raw.approval === 'auto' || raw.approval === 'client' ? raw.approval : null,
-    approvedAt: s(raw.approvedAt), crews, goals: [],
+    approvedAt: s(raw.approvedAt), crews,
+    goals: (Array.isArray(raw.goals) ? raw.goals : []).flatMap((g: Record<string, unknown>) =>
+      typeof g?.id === 'string' && typeof g?.goal === 'string'
+        ? [{ id: g.id, goal: g.goal, approval: g.approval === 'auto' || g.approval === 'client' ? g.approval : null, approvedAt: s(g.approvedAt) }]
+        : []),
   }
 }
 
@@ -133,30 +182,72 @@ function countsOf(c: Crew): CrewView['counts'] {
   return counts
 }
 
-function crewView(c: Crew, qc: CrewView['qc'] = null): CrewView {
+export function crewView(c: Crew, qc: CrewView['qc'] = null, goals: Plan['goals'] = []): CrewView {
+  // an agent the engine names by id is shown as `<slug>-<role>[-n]`, so the view words it like any other member
+  const seen = new Map<string, number>()
+  const labels = new Map<string, string>()
+  for (const m of c.members) {
+    const role = agentRole(m.role ?? null, m.type)
+    const nth = (seen.get(role ?? '') ?? 0) + (isAgentId(m.name) ? 1 : 0)
+    seen.set(role ?? '', nth)
+    labels.set(m.name, agentLabel(m.name, c.slug, role, nth))
+  }
   const members = [...(c.projectManager ? [c.projectManager] : []), ...c.members].map(m => ({
-    name: m.name, type: m.type, model: m.model, effort: m.effort, state: m.state, detail: m.detail,
+    name: labels.get(m.name) ?? m.name, type: m.type, model: m.model, effort: m.effort, state: m.state, detail: m.detail,
   }))
+  // the stalled agent when the engine names it by id
+  const first = c.stuck === null ? undefined : /^\S+/.exec(c.stuck.detail)?.[0]
+  const stalled = first !== undefined && isAgentId(first) ? first : undefined
+  const label = stalled === undefined ? undefined : labels.get(stalled) ?? stalled
   return {
-    slug: c.slug, stage: c.stage, status: c.status, goal: c.goal, estAgents: c.estAgents, members, qc, counts: countsOf(c),
+    slug: c.slug, stage: c.stage, status: c.status, goal: crewGoal(c.goal, goals), estAgents: c.estAgents, members, qc, counts: countsOf(c),
     latest: c.latest?.text ?? null, latestTs: c.latest?.ts ?? null,
     stuck: c.stuck === null ? null : {
-      kind: c.stuck.kind, minutes: c.stuck.minutes, detail: c.stuck.detail,
-      agent: c.stuck.detail.replace(/ stalled .*$/, ''),
+      kind: c.stuck.kind, minutes: c.stuck.minutes,
+      detail: label === undefined ? c.stuck.detail : c.stuck.detail.replace(stalled!, agentWords(label, c.slug)),
+      // the role stands for an id-named agent, as the last word of a name does for another
+      agent: label === undefined ? c.stuck.detail.replace(/ stalled .*$/, '') : label === stalled ? 'agent' : label.slice(c.slug.length + 1),
     },
   }
 }
 
+// Drops a goal-id prefix, a commit hash (a whole hex word of 7 to 40 characters holding a digit and a letter a-f), the " at" before it and a bracket pair it leaves empty.
+function cleanDecision(t: string): string {
+  const hashless = withoutGoalId(t).replace(/(\s+at\s+)?(?<![\w])[0-9a-f]{7,40}(?![\w])/gi, (m, at: string | undefined) => {
+    const word = at ? m.slice(at.length) : m
+    return /\d/.test(word) && /[a-f]/i.test(word) ? '' : m
+  })
+  return hashless.replace(/\(\s*\)/g, '').replace(/ {2,}/g, ' ').trim()
+}
+
+const pad2 = (n: number) => String(n).padStart(2, '0')
+
+// A decision line carries only HH:MM. Each row takes the first day, from the previous row's instant on, on which that time is not earlier; the first row starts from the `## Run <iso>` heading.
 export function parseDecisions(md: string): DecisionView[] {
   const out: DecisionView[] = []
   let run = ''
+  let prev: Date | null = null
   for (const line of md.split('\n')) {
     const h = /^## Run (.*)$/.exec(line)
-    if (h) { run = h[1] ?? ''; continue }
-    const d = /^- (\d\d:\d\d) \| ([^|]*)\|?([^|]*)/.exec(line)
-    if (d) out.push({ run, time: d[1] ?? '', text: (d[2] ?? '').trim(), why: (d[3] ?? '').trim() })
+    if (h) {
+      run = h[1] ?? ''
+      const at = new Date(run.split(/\s/)[0] ?? '')
+      at.setSeconds(0, 0) // a row carries HH:MM only, so its minute is not earlier than the heading's own
+      prev = Number.isNaN(at.getTime()) ? null : at
+      continue
+    }
+    const d = /^- (\d\d):(\d\d) \| ([^|]*)\|?([^|]*)/.exec(line)
+    if (!d) continue
+    let time = `${d[1]}:${d[2]}`
+    if (prev) {
+      const at = new Date(prev.getFullYear(), prev.getMonth(), prev.getDate(), Number(d[1]), Number(d[2]))
+      if (at < prev) at.setDate(at.getDate() + 1)
+      prev = at
+      time = `${pad2(at.getDate())} ${TEXT.months[at.getMonth()]} ${time}`
+    }
+    out.push({ run, time, text: cleanDecision((d[3] ?? '').trim()), why: cleanDecision((d[4] ?? '').trim()) })
   }
-  return out.slice(-200)
+  return out
 }
 
 export function diagramsOf(md: string): DiagramView[] {
@@ -171,25 +262,208 @@ export function diagramsOf(md: string): DiagramView[] {
     const body: string[] = []
     for (i++; i < lines.length && at(i).trim() !== '```'; i++) body.push(at(i))
     const source = body.join('\n')
-    let drawn: string[] | null = null
-    try {
-      const art = renderMermaidAscii(source, { useAscii: false, colorMode: 'none', paddingY: 1 })
-      drawn = art.split('\n').map(l => l.trimEnd())
-      while (drawn.length > 0 && drawn[drawn.length - 1] === '') drawn.pop()
-      if (drawn.length === 0) drawn = null
-    } catch {
-      drawn = null
-    }
-    out.push({ heading, lines: drawn, source })
+    out.push({ heading, lines: asciiOf(source, { useAscii: false, colorMode: 'none', paddingY: 1 }), source })
   }
   return out
 }
 
-// The newest run dir under <git common dir>/ankur that has a plan.json.
-export async function newestRunDir(fs: Fs, repo: string): Promise<string | null> {
+// The renderer's box art for a mermaid source, one string per line, or null when it throws (a syntax or diagram kind it does not
+// draw: the source is the client's own doc, so this is an expected outcome, not a fault) or draws nothing.
+function asciiOf(source: string, options: AsciiRenderOptions): string[] | null {
+  try {
+    const drawn = renderMermaidAscii(source, options).split('\n').map(l => l.trimEnd())
+    while (drawn.length > 0 && drawn[drawn.length - 1] === '') drawn.pop()
+    return drawn.length === 0 ? null : drawn
+  } catch {
+    return null
+  }
+}
+
+// ---- a diagram fitted to the pane ------------------------------------------------------------------------------------------------------
+
+// How the Design tab draws one diagram: box art whose widest line fits, an outline list wrapped to the pane, or (a kind the floor
+// cannot read) the source as code.
+export type DiagramFit = { kind: 'art' | 'list'; lines: string[] } | { kind: 'source' }
+
+const COMPACT: AsciiRenderOptions = { useAscii: false, colorMode: 'none', paddingX: 1, boxBorderPadding: 0, paddingY: 1 }
+const HANG = 2 // cells a wrapped outline line is indented under its first
+
+const widthOf = (lines: string[]): number => Math.max(0, ...lines.map(l => [...l].length))
+
+function kindOf(source: string): 'flowchart' | 'sequence' | null {
+  const first = source.split('\n').map(l => l.trim()).find(l => l !== '' && !l.startsWith('%%') && l !== '---') ?? ''
+  if (/^sequenceDiagram\b/.test(first)) return 'sequence'
+  return /^(graph|flowchart)\b/i.test(first) ? 'flowchart' : null
+}
+
+// A label cut at its first comma or ` (`.
+const shortAlias = (label: string): string => label.replace(/(,| \().*$/, '').trim()
+
+// The source made narrower: a flowchart stacked top down with only the first `<br/>` segment of each label (the cut keeps a quoted
+// label's closing quote); a sequence diagram with each participant's alias cut short.
+function narrowerSource(source: string, kind: 'flowchart' | 'sequence'): string {
+  if (kind === 'sequence') return source.replace(/^(\s*(?:participant|actor)\s+\S+\s+as\s+)(.*)$/gim, (_m, head: string, label: string) => head + shortAlias(label))
+  return source
+    .replace(/^(\s*(?:graph|flowchart)\s+)(?:LR|RL)\b/im, '$1TD')
+    .replace(/"[^"]*"|<br\s*\/?>[^\]})|\n]*/gi, m => (m.startsWith('"') ? m.replace(/<br\s*\/?>[^"]*/i, '') : ''))
+}
+
+const plain = (t: string): string => t.trim().replace(/^"(.*)"$/s, '$1').replace(/<br\s*\/?>/gi, ' ').replace(/\s+/g, ' ').trim()
+
+const CLOSER: Record<string, string> = { '[[': ']]', '[(': ')]', '((': '))', '{{': '}}', '[/': '/]', '[\\': '\\]', '[': ']', '(': ')', '{': '}', '>': ']' }
+const NODE_ID = /^[\p{L}\p{N}_]+(?:-[\p{L}\p{N}_]+)*/u
+const ARROW = /^(?:(?:--|==|-\.)\s+(.+?)\s+(?:-->|==>|-\.->|---|===)|<?-{2,}>?|<?={2,}>?|<?-\.+-?>?|~~~)(?:\s*\|([^|]*)\|)?/
+
+// One node reference at the start of `s`: its id, its label when it carries a shape, and the rest of the statement.
+function readNode(s: string): { id: string; label: string | null; rest: string } | null {
+  const id = NODE_ID.exec(s)?.[0]
+  if (id === undefined) return null
+  let rest = s.slice(id.length)
+  let label: string | null = null
+  const open = /^(\[\[|\[\(|\(\(|\{\{|\[\/|\[\\|\[|\(|\{|>)/.exec(rest)?.[0]
+  if (open !== undefined) {
+    const close = CLOSER[open] ?? ''
+    let quoted = false
+    let end = -1
+    for (let i = open.length; i < rest.length; i++) {
+      if (rest[i] === '"') quoted = !quoted
+      else if (!quoted && rest.startsWith(close, i)) { end = i; break }
+    }
+    if (end >= 0) {
+      label = plain(rest.slice(open.length, end))
+      rest = rest.slice(end + close.length)
+    }
+  }
+  return { id, label, rest: rest.replace(/^:::[\w-]+/, '') }
+}
+
+type Link = { from: string; to: string; text: string }
+
+// The edges of a flowchart, one per arrow, from -> to with the edge label (a chain `A --> B --> C` is two edges; `A & B --> C` two).
+function flowLinks(source: string): Link[] {
+  const names = new Map<string, string>()
+  const links: { from: string; to: string; text: string }[] = []
+  for (const raw of source.split(/\n|;/)) {
+    let s = raw.trim()
+    if (s === '' || s.startsWith('%%') || /^(graph|flowchart|subgraph|direction|classDef|class|style|linkStyle|click|accTitle|accDescr)\b/i.test(s) || /^end$/i.test(s)) continue
+    let prev: string[] | null = null
+    let via: string | null = null
+    for (;;) {
+      const ids: string[] = []
+      for (;;) {
+        const n = readNode(s)
+        if (n === null) break
+        if (n.label !== null) names.set(n.id, n.label)
+        ids.push(n.id)
+        s = n.rest.trimStart()
+        if (!s.startsWith('&')) break
+        s = s.slice(1).trimStart()
+      }
+      if (ids.length === 0) break
+      if (prev !== null && via !== null) for (const f of prev) for (const t of ids) links.push({ from: f, to: t, text: via })
+      prev = ids
+      const arrow = ARROW.exec(s)
+      if (arrow === null) break
+      via = plain(arrow[1] ?? arrow[2] ?? '')
+      s = s.slice(arrow[0].length).trimStart()
+    }
+  }
+  return links.map(l => ({ from: names.get(l.from) ?? l.from, to: names.get(l.to) ?? l.to, text: l.text }))
+}
+
+const SEQ_MESSAGE = /^([\p{L}\p{N}_]+)\s*(?:-->>|->>|--x|-x|--\)|-\)|-->|->)\s*[+-]?\s*([\p{L}\p{N}_]+)\s*:\s*(.*)$/u
+
+// The messages of a sequence diagram, from -> to with the message text, participants named by their alias.
+function sequenceLinks(source: string): Link[] {
+  const names = new Map<string, string>()
+  const links: Link[] = []
+  for (const raw of source.split('\n')) {
+    const s = raw.trim()
+    const who = /^(?:participant|actor)\s+(\S+)(?:\s+as\s+(.+))?$/i.exec(s)
+    if (who !== null) { names.set(who[1] ?? '', plain(who[2] ?? who[1] ?? '')); continue }
+    const m = SEQ_MESSAGE.exec(s)
+    if (m !== null) links.push({ from: m[1] ?? '', to: m[2] ?? '', text: plain(m[3] ?? '') })
+  }
+  return links.map(l => ({ from: names.get(l.from) ?? l.from, to: names.get(l.to) ?? l.to, text: l.text }))
+}
+
+// A text wrapped at spaces to `width` cells with the continuation lines indented; a word longer than a line is broken at the width.
+export function wrapHanging(text: string, width: number, indent = HANG): string[] {
+  const out: string[] = []
+  let line = ''
+  const room = () => Math.max(1, width - (out.length === 0 ? 0 : indent))
+  const flush = () => { out.push((out.length === 0 ? '' : ' '.repeat(indent)) + line); line = '' }
+  for (const word of text.split(' ').filter(w => w !== '')) {
+    let w = [...word]
+    if (line !== '' && [...line].length + 1 + w.length > room()) flush()
+    while (line === '' && w.length > room()) {
+      const n = room()
+      line = w.slice(0, n).join('')
+      flush()
+      w = w.slice(n)
+    }
+    line = line === '' ? w.join('') : `${line} ${w.join('')}`
+  }
+  if (line !== '' || out.length === 0) flush()
+  return out
+}
+
+// The outline of a diagram, one wrapped entry per edge or message; null when the source holds none.
+function outlineOf(source: string, kind: 'flowchart' | 'sequence', columns: number): string[] | null {
+  const links = kind === 'sequence' ? sequenceLinks(source) : flowLinks(source)
+  if (links.length === 0) return null
+  return links.flatMap(l => {
+    const head = `${l.from} ${GLYPH.arrow} ${l.to}`
+    return wrapHanging(kind === 'sequence' ? (l.text === '' ? head : `${head}: ${l.text}`) : (l.text === '' ? head : `${head} (${l.text})`), columns)
+  })
+}
+
+const fits = new Map<string, DiagramFit>()
+const FITS_MAX = 200
+
+// One diagram fitted to `columns`: the first of the loaded drawing, the compact drawing, the compact drawing of the narrower source
+// and the outline whose widest line is within `columns`. A kind the floor cannot outline falls to its source. Cached by
+// diagram and width, as a render of a big diagram costs a few milliseconds and the pane draws on every poll.
+export function fitDiagram(g: DiagramView, columns: number): DiagramFit {
+  const key = `${columns}\n${g.source}`
+  const hit = fits.get(key)
+  if (hit !== undefined) return hit
+  const kind = kindOf(g.source)
+  const steps: (() => string[] | null)[] = [
+    () => g.lines,
+    () => asciiOf(g.source, COMPACT),
+    () => (kind === null ? null : asciiOf(narrowerSource(g.source, kind), COMPACT)),
+  ]
+  let fit: DiagramFit | null = null
+  for (const step of steps) {
+    const lines = step()
+    if (lines !== null && widthOf(lines) <= columns) { fit = { kind: 'art', lines }; break }
+  }
+  if (fit === null) {
+    const list = kind === null ? null : outlineOf(g.source, kind, columns)
+    fit = list === null ? { kind: 'source' } : { kind: 'list', lines: list }
+  }
+  if (fits.size >= FITS_MAX) fits.clear()
+  fits.set(key, fit)
+  return fit
+}
+
+// A run is finished by the one rule bin/run-end.ts holds (the retro counts with it too), read from the plan as parsed.
+const isFinished = (r: RunState): boolean => runFinished(r.rawPlan)
+
+// The run dir to show: the session's own <git common dir>/ankur/<session> when it has a plan.json, else the newest run dir
+// under <git common dir>/ankur that has a plan.json.
+export async function newestRunDir(fs: Fs, repo: string, sessionId?: string): Promise<string | null> {
   const common = await gitCommonDir(fs, repo)
   if (common === null) return null
   const root = `${common}/ankur`
+  if (sessionId && /^[A-Za-z0-9._-]+$/.test(sessionId) && sessionId !== 'shared') {
+    try {
+      if (await fs.exists(`${root}/${sessionId}/plan.json`)) return `${root}/${sessionId}`
+    } catch {
+      // fall back to the newest run
+    }
+  }
   let entries: Awaited<ReturnType<Fs['list']>>
   try {
     entries = await fs.list(root)
@@ -248,11 +522,14 @@ interface RunState {
   verdicts: Map<string, 'PASS' | 'FAIL'>
   planSig: string | null
   plan: Plan | null
+  rawPlan: unknown // the plan as parsed, for the run-end rule (planOf drops a crew with no slug, the rule does not)
+  inboxKey: string | null // the inbox and plan signatures the needs were folded from
   decisionsSig: string | null
   decisions: DecisionView[]
   inboxSig: string | null
   needs: NeedView[]
-  adrs: AdrView[] | null
+  adrs: AdrView[] | null // every ADR file in the ADR folder; the poll lists only those a plan crew owns
+  adrDir: string // the ADR folder's repo path, no trailing slash
   diagrams: DiagramView[] | null
 }
 
@@ -263,8 +540,8 @@ export function createLoader() {
     // <repo>/.git/ankur/<session>: the repo is three levels up (for a worktree's run, the main checkout)
     st = {
       dir, repo: parent(parent(parent(dir))), reducer: createReducer(), events: newLog('events'), messages: newLog('messages'), verdicts: new Map(),
-      planSig: null, plan: null, decisionsSig: null, decisions: [], inboxSig: null, needs: [],
-      adrs: null, diagrams: null,
+      planSig: null, plan: null, rawPlan: null, inboxKey: null, decisionsSig: null, decisions: [], inboxSig: null, needs: [],
+      adrs: null, adrDir: '', diagrams: null,
     }
     return st
   }
@@ -381,7 +658,9 @@ export function createLoader() {
     if (sig === r.planSig) return
     r.planSig = sig
     try {
-      r.plan = planOf(JSON.parse(await text(fs, file)))
+      const raw = JSON.parse(await text(fs, file))
+      r.plan = planOf(raw)
+      r.rawPlan = raw
     } catch {
       // keep the last good plan while the file is mid-write
     }
@@ -398,8 +677,12 @@ export function createLoader() {
     // a tail read starts mid-section: carry the last heading before it
     let head = ''
     if (offset > 0) {
-      const before = await text(fs, file, { length: Math.min(offset, 8192) })
-      head = before.split('\n').find(l => l.startsWith('## Run ')) ?? ''
+      // the last heading before the tail, read back a block at a time
+      for (let end = offset; end > 0 && head === ''; end -= HEAD_BLOCK) {
+        const from = Math.max(0, end - HEAD_BLOCK)
+        const block = await text(fs, file, { offset: from, length: end - from })
+        head = block.split('\n').reverse().find(l => l.startsWith('## Run ')) ?? ''
+      }
     }
     r.decisions = parseDecisions(`${head}\n${offset > 0 ? body.slice(body.indexOf('\n') + 1) : body}`)
   }
@@ -407,23 +690,38 @@ export function createLoader() {
   async function readInbox(fs: Fs, r: RunState): Promise<void> {
     const file = `${parent(r.dir)}/shared/inbox.jsonl`
     const sig = await sigOf(fs, file)
-    if (sig === r.inboxSig) return
+    // an engine close counts only against the plan as it stands (bin/run-end.ts), so a new plan write re-reads the inbox too
+    const key = `${sig}|${r.planSig}`
+    if (key === r.inboxKey) return
+    r.inboxKey = key
     r.inboxSig = sig
     if (sig === null) { r.needs = []; return }
     const size = Number(sig.split(':')[0])
     const offset = Math.max(0, size - INBOX_TAIL)
     const session = base(r.dir)
-    const opened = new Map<string, NeedView>()
+    const planMtimeMs = Number((r.planSig ?? '').split(':')[1])
+    const opened = new Map<string, { need: NeedView; blocking: boolean; ts: unknown }>()
     const resolved = new Set<string>()
     for (const line of (await text(fs, file, { offset, length: size - offset })).split('\n')) {
       let o: Record<string, unknown>
       try { o = JSON.parse(line) } catch { continue }
       if (typeof o?.id !== 'string') continue
       if (o.op === 'open' && o.session === session && !opened.has(o.id)) {
-        opened.set(o.id, { id: o.id, kind: s(o.kind) || 'decision', title: s(o.title) ?? '', session, onYes: s(o.onYes) ?? '', onNo: s(o.onNo) ?? '' })
-      } else if (o.op === 'resolve') resolved.add(o.id)
+        opened.set(o.id, {
+          need: {
+            id: o.id, kind: s(o.kind) || 'decision', title: s(o.title) ?? '', session, onYes: s(o.onYes) ?? '', onNo: s(o.onNo) ?? '',
+            detail: s(o.detail) ?? '', ref: s(o.ref),
+          },
+          blocking: o.blocking === true, ts: o.ts,
+        })
+      } else if (o.op === 'resolve') {
+        // an engine row closes only when the run-end rule passes for it; any other row closes as before
+        const it = opened.get(o.id)
+        if (o.by !== 'engine') resolved.add(o.id)
+        else if (it !== undefined && engineCloseCounts({ plan: r.rawPlan, planMtimeMs, item: { blocking: it.blocking, session, openTs: it.ts }, row: o }) === '') resolved.add(o.id)
+      }
     }
-    r.needs = [...opened.values()].filter(n => !resolved.has(n.id))
+    r.needs = [...opened.values()].filter(n => !resolved.has(n.need.id)).map(n => n.need)
   }
 
   async function config(fs: Fs, r: RunState): Promise<{ adr: string | null; architecture: string | null }> {
@@ -441,6 +739,7 @@ export function createLoader() {
     r.adrs = []
     if (c.adr !== null) {
       const dir = `${r.repo}/${trim(c.adr)}`
+      r.adrDir = trim(c.adr)
       try {
         const files = (await fs.list(dir)).filter(f => /^\d{4}-.*\.md$/.test(f.name)).map(f => f.name).sort()
         for (const file of files) {
@@ -466,6 +765,11 @@ export function createLoader() {
     get dir() { return st?.dir ?? null },
     async poll(fs: Fs, rawDir: string, now: number): Promise<FloorView> {
       const dir = trim(rawDir)
+      // a run dir that is not there, or has no plan.json, is a path that cannot be read, not a run with no crews yet
+      // (a dir with an events file but no plan yet is a run that is just starting, and reads as one)
+      if (!(await fs.exists(`${dir}/plan.json`)) && !(await fs.exists(`${dir}/events.jsonl`))) {
+        return emptyView(TEXT.readFailed(dir, (await fs.exists(dir)) ? TEXT.noPlanFile : TEXT.noSuchFolder), now)
+      }
       const r = st !== null && st.dir === dir ? st : reset(dir)
       await readPlan(fs, r)
       await readEvents(fs, r)
@@ -474,10 +778,17 @@ export function createLoader() {
       await readInbox(fs, r)
       await readDocs(fs, r)
       const run = r.reducer.build(r.plan, () => null)
+      // a finished run is over: it has no stuck crew and keeps the inbox items still open; its end is when its events file was last written
+      let finishedAt: string | null = null
+      if (isFinished(r)) {
+        try { finishedAt = new Date((await fs.stat(`${dir}/events.jsonl`)).mtimeMs).toISOString() } catch { finishedAt = new Date(0).toISOString() }
+      }
+      const done = finishedAt !== null
       return {
-        source: 'run', dir, goal: run.goal, loadedAt: now, eventLines: r.events.lines,
-        crews: run.crews.map(c => crewView(c, r.verdicts.get(c.slug) ?? null)), needs: r.needs, decisions: r.decisions,
-        adrs: r.adrs ?? [], diagrams: r.diagrams ?? [], error: null,
+        source: 'run', dir, goal: r.plan === null ? null : shortTitle(r.plan), loadedAt: now, eventLines: r.events.lines, finishedAt,
+        crews: run.crews.map(c => { const v = crewView(c, r.verdicts.get(c.slug) ?? null, r.plan?.goals ?? []); return done ? { ...v, stuck: null } : v }),
+        needs: r.needs, decisions: r.decisions,
+        adrs: ownedAdrs(r.adrs ?? [], r.adrDir, r.plan?.crews.flatMap(c => c.owns) ?? []), diagrams: r.diagrams ?? [], error: null,
       }
     },
   }
@@ -489,13 +800,14 @@ export async function fixtureView(fs: Fs, file: string, now: number): Promise<Fl
   const run = snap.run ?? {}
   const needs: NeedView[] = (snap.requests ?? [])
     .filter((q: Record<string, unknown>) => q.status === 'open')
-    .map((q: Record<string, any>) => ({ id: q.id, kind: q.kind, title: q.questions?.[0]?.question ?? q.title ?? q.kind, session: String(q.session ?? ''), onYes: String(q.onYes ?? ''), onNo: String(q.onNo ?? '') }))
+    .map((q: Record<string, any>) => ({ id: q.id, kind: q.kind, title: q.questions?.[0]?.question ?? q.title ?? q.kind, session: String(q.session ?? ''), onYes: String(q.onYes ?? ''), onNo: String(q.onNo ?? ''), detail: String(q.detail ?? ''), ref: typeof q.ref === 'string' ? q.ref : null }))
+  const finishedAt = typeof run.finishedAt === 'string' ? run.finishedAt : null
   const decisions: DecisionView[] = (snap.decisions ?? []).map((d: Record<string, any>) => {
     const [time = '', what = '', why = ''] = String(d.text).split(' | ')
-    return { run: String(d.run ?? ''), time, text: what, why }
+    return { run: String(d.run ?? ''), time, text: cleanDecision(what.trim()), why: cleanDecision(why.trim()) }
   })
   return {
-    source: 'fixture', dir: file, goal: run.goal ?? null, loadedAt: now, eventLines: 0,
+    source: 'fixture', dir: file, goal: typeof run.goal === 'string' ? shortTitle({ goal: run.goal, goals: [] }) : null, loadedAt: now, eventLines: 0, finishedAt,
     crews: (run.crews ?? []).map((c: Crew) => crewView({ ...c, projectManager: c.projectManager ?? null, members: c.members ?? [] })),
     needs, decisions, adrs: snap.adrs ?? [],
     diagrams: typeof snap.design?.architecture === 'string' ? diagramsOf(snap.design.architecture) : [],

@@ -2,7 +2,8 @@ import type { El, PaneCalls, PaneData } from '../view.tsx'
 import type { CrewView, NeedView } from '../types.ts'
 import { inboxActions, stuckActions } from '../actions.ts'
 import { GLYPH, HOTKEY, INDENT, TONE, WIDTH } from '../style.ts'
-import { TEXT } from '../text.ts'
+import { TEXT, withoutGoalId } from '../text.ts'
+import { verdictText } from '../view.tsx'
 import { preview } from './preview.tsx'
 
 // The ids of the selectable items: stuck crews first, then inbox items.
@@ -36,8 +37,8 @@ function needActions(el: El, n: NeedView, d: PaneData, k: PaneCalls) {
   const open = d.fill !== null && d.fill.verb !== null && d.fill.item === n.id ? d.fill : null
   return (
     <Box key={`a${n.id}`} flexDirection="column" paddingLeft={INDENT}>
-      {verbs.includes('approve') && <Text dimColor wrap="wrap">{TEXT.move.ifApprove(n.onYes)}</Text>}
-      {verbs.includes('reject') && <Text dimColor wrap="wrap">{TEXT.move.ifReject(n.onNo)}</Text>}
+      {verbs.includes('approve') && <Text dimColor wrap="wrap">{verdictText(el, TEXT.move.ifApprove(withoutGoalId(n.onYes)))}</Text>}
+      {verbs.includes('reject') && <Text dimColor wrap="wrap">{verdictText(el, TEXT.move.ifReject(withoutGoalId(n.onNo)))}</Text>}
       {verbs.length === 0 && <Text dimColor wrap="wrap">{n.onYes}</Text>}
       {verbs.length === 0 && <Text dimColor wrap="wrap">{n.onNo}</Text>}
       {verbs.length === 0 && <Text dimColor wrap="wrap">{TEXT.move.inSession}</Text>}
@@ -71,16 +72,16 @@ export function move(el: El, d: PaneData, k: PaneCalls) {
               </Button>
             </Box>
           </Box>
-          <Box paddingLeft={INDENT}><Text wrap="wrap">{c.stuck?.detail ?? ''}</Text></Box>
+          <Box paddingLeft={INDENT}><Text wrap="wrap">{verdictText(el, withoutGoalId(c.stuck?.detail ?? ''))}</Text></Box>
           {selected === stuckId(c) && actions(el, c, d, k)}
         </Box>
       ))}
       {d.view.needs.map(n => (
         <Box key={needId(n.id)} flexDirection="column">
           <Button key={`b${n.id}`} plain onPress={() => k.onSelect(needId(n.id))}>
-            <Text bold wrap="wrap">{`${GLYPH.need} ${TEXT.move.kind(n.kind)}${TEXT.move.idGap}${n.id}`}</Text>
+            <Text wrap="wrap"><Text bold>{`${GLYPH.need} ${TEXT.move.kind(n.kind)}${TEXT.move.idGap}`}</Text><Text dimColor>{n.id}</Text></Text>
           </Button>
-          <Box paddingLeft={INDENT}><Text wrap="wrap">{n.title}</Text></Box>
+          <Box paddingLeft={INDENT}><Text wrap="wrap">{verdictText(el, withoutGoalId(n.title))}</Text></Box>
           {selected === needId(n.id) && needActions(el, n, d, k)}
         </Box>
       ))}

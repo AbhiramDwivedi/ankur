@@ -1,8 +1,11 @@
 import type { AgentInfo, ClassicResult, EngineInterface, On, Register, Timer, ToolCallResult } from 'claude-code'
 
 import { withAcceptanceTest } from '../bin/factory/goal-file.ts'
+import { parseLabel } from '../bin/label.ts'
 import { NEW, OLD, roleOf, runDirName } from '../bin/names-pure.ts'
+import { DIRECT_ROLES } from '../bin/roles-list.ts'
 import { amendPlan, goalLine, goalOf, RUN_GOAL } from './intake.ts'
+
 
 // the agent type every crew project manager runs as; only a project manager the main thread started heads a crew.
 export const PROJECT_MANAGER_TYPE = 'ankur:project-manager'
@@ -310,9 +313,24 @@ export function unbannered(text: string): string {
   return lines.slice(j).join('\n')
 }
 
-// the marker a report's first non-empty line starts with, or null
+// The one verdict-line rule (the same text is in workflows-src/stage/qc-context.js verdictOf, which cannot import this
+// file; verdict-reader.check.ts holds them equal): skip blank lines and heading lines, except a heading whose trimmed text is
+// exactly "VERDICT: PASS" or "VERDICT: FAIL", which is read as that line. The first line left decides; a fence or a quote there is no verdict.
+export function verdictLine(text: string): string {
+  for (const raw of unbannered(text).split('\n')) {
+    const line = raw.trimStart()
+    if (line.trim() === '') continue
+    const h = /^#{1,6}\s+(.*)$/.exec(line)
+    if (h === null) return line
+    const t = h[1].trim()
+    if (t === 'VERDICT: PASS' || t === 'VERDICT: FAIL') return t
+  }
+  return ''
+}
+
+// the marker a report's verdict line starts with, or null
 export function markerOf(text: string): ReportMarker | null {
-  const first = unbannered(text).split('\n').find(l => l.trim() !== '')?.trimStart() ?? ''
+  const first = verdictLine(text)
   if (/^VERDICT: (PASS|FAIL) \| /.test(first)) return null // the template line, not a verdict
   return MARKERS.find(m => first.startsWith(m)) ?? null
 }
@@ -657,8 +675,7 @@ const linesOf = (text: string) => text.replace(/^﻿/, '').replace(/\r/g, '').sp
 // the UNSCOPED lines under ## Findings. A section runs to the next line starting "## ".
 export function qcRuling(text: string): QcRuling {
   const lines = linesOf(text)
-  // the verdict is the first line that is not blank or a heading; a fence or a quote there is no verdict
-  const first = unbannered(lines.join('\n')).split('\n').find(l => l.trim() !== '' && !/^#{1,6}\s/.test(l.trimStart()))?.trimStart() ?? ''
+  const first = verdictLine(lines.join('\n'))
   const marker = /^VERDICT: (PASS|FAIL) \| /.test(first) ? null : (['VERDICT: PASS', 'VERDICT: FAIL'] as const).find(m => first.startsWith(m)) ?? null
   const ruling: QcRuling = { verdict: marker === 'VERDICT: PASS' ? 'PASS' : marker === 'VERDICT: FAIL' ? 'FAIL' : undefined, head: undefined, patch: undefined, unscoped: 0 }
   let section: string | undefined
@@ -778,7 +795,8 @@ export function workflowCallVerdict(
   const shown = typeof ankur.kind === 'string' ? `"${ankur.kind}"` : JSON.stringify(ankur.kind)
   if (isPlanJs && ankur.kind !== 'plan') return refuse(`plan.js runs only with kind "plan", not ${shown}`)
   if (isStageJs && ankur.kind !== 'stage') return refuse(`stage.js runs only with kind "stage", not ${shown}`)
-  if (ankur.kind === 'plan') return plan.approvedAt ? refuse('the plan is already approved; a plan Workflow would replace it') : undefined
+  const openCrew = plan.crews.some(c => !(isRecord(c) && (c.status === 'merged' || c.status === 'dropped')))
+  if (ankur.kind === 'plan') return plan.approvedAt && openCrew ? refuse('the plan is already approved; a plan Workflow would replace it') : undefined
   if (ankur.kind !== 'stage') return refuse('a ankur Workflow runs only with kind "plan" or "stage"')
   const crews = ankur.crews
   if (!Array.isArray(crews)) return refuse('a stage Workflow needs args.ankur.crews as a list')
@@ -1262,7 +1280,7 @@ function shellWords(command: string): string[][] {
       has = true
     } else if (c === ';' || c === '&' || c === '|' || c === '\n') {
       if (c === '|' && command[i - 1] === '>') continue
-      if (c === '&' && command[i - 1] === '>') continue
+      if (c === '&' && (command[i - 1] === '>' || command[i - 1] === '<' || command[i + 1] === '>')) continue // 2>&1, <&3 and &> are redirections
       endSegment()
     } else if (c === ' ' || c === '\t' || c === '\r') {
       endWord()
@@ -1340,13 +1358,60 @@ const RESUME_FLAG = /^(?:--(?:resume|continue|session-id|fork-session)(?:=|$)|-[
 const CLAUDE_WORD = /(?:^|[\s;&|(`"'=\\/])claude(?:\.(?:exe|cmd|ps1|bat))?(?=[\s"'`)]|$)/i
 const WIN_SUFFIX = /\.(?:exe|cmd|ps1|bat)$/
 // the same flags anywhere in a command line the words cannot follow
-const RESUME_TEXT = /(?:^|[\s"'`(])(?:--(?:resume|continue|session-id|fork-session)(?=[\s"'`)=]|$)|-[a-zA-Z]*[cr])/
+const RESUME_TEXT = /(?:^|[\s"'`(=])(?:--(?:resume|continue|session-id|fork-session)(?=[\s"'`)=]|$)|-[a-zA-Z]*[cr])/
 export const RESUME_WRITE_REFUSAL = `${MARK} Refused: do not write a script or file that starts claude on an existing session (--resume, --continue, --session-id, --fork-session, -c or -r) while a client item is open. A resumed session could answer the approval card in the client's name. claude -p on a new session is fine. Ask the client to answer the card in the UI or the terminal.`
-// text that runs claude on an existing session: a claude command word and a resume flag on one line
+// Ways to build, pipe or forward a command line that the position of a flag cannot be read from: eval, a substitution, a pipe to a shell,
+// xargs, find -exec, `"$@"`, `$*` and any variable expansion. Next to a claude command word, a resume flag anywhere in the text refuses.
+const FORWARDS_ARGS = /\beval\b|\$\(|`|\|\s*(?:ba|z|da)?sh\b|\bxargs\b|-exec(?:dir)?\b|\$[@*{\w]/
+// ANSI-C (`$'..'`) and locale (`$".."`) quoting, and a backslash before a separator, a quote or a backslash
+const UNCERTAIN_QUOTING = /\$['"]|\\[;&|"'\\]/
+// The command segments of one line, or undefined when a separator cannot be classified with certainty. A segment ends at `;`, `&&`, `||`,
+// `|`, `&` and a newline outside quotes. A redirection (`2>&1`, `>&`, `<&`, `&>`, `>|`) is part of its command, never a separator. An
+// unclosed quote, an ANSI-C or locale quote (`$'`, `$"`) or an unquoted backslash is uncertain: the caller then reads the whole line.
+function segmentsOf(line: string): string[] | undefined {
+  const segs: string[] = []
+  let from = 0
+  let quote = ''
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i]
+    if (quote !== '') {
+      if (c === '\\' && quote === '"' && /["\\$`]/.test(line[i + 1] ?? '')) return undefined
+      if (c === quote) quote = ''
+      continue
+    }
+    // an unquoted backslash escapes the next character (a separator or a quote stays text), and `$'..'` and `$".."` quote by other rules
+    // (ANSI-C quoting allows `\'` inside, so the quote does not end where a plain one would): none of them can be classified with certainty.
+    // A backslash that ends the line is the continuation writesResume joins.
+    if (c === '\\' && (line[i + 1] ?? '\r') !== '\r') return undefined
+    if (c === '$' && (line[i + 1] === "'" || line[i + 1] === '"')) return undefined
+    if (c === '"' || c === "'") quote = c
+    else if (c === ';' || c === '\n' || (c === '&' && !/[<>]/.test(line[i - 1] ?? '') && line[i + 1] !== '>') || (c === '|' && line[i - 1] !== '>')) {
+      segs.push(line.slice(from, i))
+      from = i + 1
+    }
+  }
+  if (quote !== '') return undefined
+  segs.push(line.slice(from))
+  return segs
+}
+// A resume flag is an argument of the claude command word: it follows that word in the same command segment. A flag of a command before
+// claude (`tmux new-session -c <dir> claude`) or in another segment is not one.
+function resumeAfterClaude(line: string): boolean {
+  if (!CLAUDE_WORD.test(line)) return false
+  if (FORWARDS_ARGS.test(line)) return RESUME_TEXT.test(line)
+  const segs = segmentsOf(line)
+  if (segs === undefined) return RESUME_TEXT.test(line)
+  for (const seg of segs) {
+    const word = new RegExp(CLAUDE_WORD.source, 'gi')
+    for (let m = word.exec(seg); m !== null; m = word.exec(seg)) if (RESUME_TEXT.test(seg.slice(m.index + m[0].length))) return true
+  }
+  return false
+}
+// text that runs claude on an existing session: a claude command word followed by a resume flag in one command segment
 export function writesResume(texts: string[]): boolean {
   // a backslash or a PowerShell backtick at a line end continues the command on the next line
   // an escaped backslash does not continue the line, so both the joined and the unjoined lines are checked
-  const hit = (l: string) => CLAUDE_WORD.test(l) && RESUME_TEXT.test(l)
+  const hit = resumeAfterClaude
   return texts.some((t) => t.split('\n').some(hit) || t.replace(/[\\`]\r?\n/g, ' ').split('\n').some(hit))
 }
 // commands that run the words after them: a shell, a terminal multiplexer, `script`, `expect` (and its `spawn`)
@@ -1363,7 +1428,10 @@ function scanClaudeSession(command: string, depth: number): boolean {
   if (!/claude/i.test(command)) return false
   // claude as a command word next to a way to build or pipe a command line the words below cannot follow, with a resume flag anywhere in
   // the text. A path or a grep pattern holding the word passes.
-  if (CLAUDE_WORD.test(command) && /\beval\b|\$\(|`|\|\s*(?:ba|z|da)?sh\b|\bxargs\b|-exec(?:dir)?\b/.test(command) && RESUME_TEXT.test(command)) return true
+  if (CLAUDE_WORD.test(command) && FORWARDS_ARGS.test(command) && RESUME_TEXT.test(command)) return true
+  // the same for a quote shellWords reads differently from the shell: `$'..'` allows `\'` inside, and a backslash before a separator or a
+  // quote keeps it text, so a segment break it finds (or misses) is unreliable
+  if (CLAUDE_WORD.test(command) && UNCERTAIN_QUOTING.test(command) && RESUME_TEXT.test(command)) return true
   for (const words of shellWords(command)) {
     let n = 0
     while (n < words.length && (/^\w+=/.test(words[n]) || SKIPPED_PREFIX.has(words[n]))) n++
@@ -1802,8 +1870,15 @@ function pluginDirOf(): string | undefined {
 // read never holds up the heartbeat pass that awaits it. The timer is cancelled once the read settles; a read that
 // settles after the bound is dropped. A read that throws rejects, as planOf does.
 function planWithin($: $, state: State, ms: number): Promise<Plan | undefined> {
+  return planWithinOrHung($, state, ms).then(plan => (plan === HUNG ? undefined : plan))
+}
+
+// planWithin, but a read that hasn't settled within `ms` resolves HUNG, so a caller that reads the plan twice in one
+// call can skip the second read once the first hung and not wait the bound twice.
+const HUNG = Symbol('plan read hung')
+function planWithinOrHung($: $, state: State, ms: number): Promise<Plan | undefined | typeof HUNG> {
   return new Promise((resolve, reject) => {
-    const timer = $.clock.after(ms, () => resolve(undefined))
+    const timer = $.clock.after(ms, () => resolve(HUNG))
     planOf($, state).then(
       plan => {
         timer.cancel()
@@ -2582,9 +2657,12 @@ export function registerGates(on: On): void {
   on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
     // On a v>=2 plan, the main session's ankur:* calls set a model and an effort, before the plan gates
     const type: unknown = e.subagent_type
+    let planHung = false
     if (e.agentId === undefined && roleOf(type) !== undefined) {
       const refused = await safely($, 'main-session rule', async () => {
-        const verdict = mainCallVerdict(await planWithin($, state, PLAN_READ_MS), e.agentId, type, e.model, e.effort)
+        const read = await planWithinOrHung($, state, PLAN_READ_MS)
+        planHung = read === HUNG
+        const verdict = mainCallVerdict(read === HUNG ? undefined : read, e.agentId, type, e.model, e.effort)
         if (verdict !== undefined) await logRule($, `main-session rule refused a ${type} call: ${verdict.deny === MAIN_MODEL_REFUSAL ? 'no model' : 'no allowed effort'}`)
         return verdict
       })
@@ -2638,15 +2716,22 @@ export function registerGates(on: On): void {
     if (planCall !== undefined && id !== undefined) state.planDesigners.set(id, planCall)
     // an agent the main session starts directly: its brief's `Ankur-Crew:` line names a crew of the plan
     let direct: { crew: string; role: string | undefined } | undefined
-    if (caller?.crew === undefined && !startsProjectManager && e.agentId === undefined && typeof e.prompt === 'string') {
-      const crewLine = /^Ankur-Crew:[ \t]*(\S+)[ \t]*\r?$/m.exec(e.prompt)?.[1]
-      if (crewLine !== undefined) {
-        const roleLine = /^Ankur-Role:[ \t]*(\S+)[ \t]*\r?$/m.exec(e.prompt)?.[1]
-        direct = await safely($, 'direct spawn crew', async () => {
-          const plan = await planOf($, state)
-          return plan !== undefined && plan.crews.some(c => isRecord(c) && c.slug === crewLine) ? { crew: crewLine, role: roleLine } : undefined
-        })
-      }
+    if (caller?.crew === undefined && !startsProjectManager && e.agentId === undefined) {
+      const prompt = typeof e.prompt === 'string' ? e.prompt : ''
+      const crewLine = /^Ankur-Crew:[ \t]*(\S+)[ \t]*\r?$/m.exec(prompt)?.[1]
+      const roleLine = /^Ankur-Role:[ \t]*(\S+)[ \t]*\r?$/m.exec(prompt)?.[1]
+      // or a `<slug>-<role>` name or description: the slug must be a crew of the plan, the role a known one
+      const labels = [e.name, e.description].filter((v): v is string => typeof v === 'string' && v !== '').map(v => parseLabel(v))
+      direct = await safely($, 'direct spawn crew', async () => {
+        // bounded like the main-session read above: a hung plan.json read never holds the call, and once the first
+        // read hung this one is skipped rather than waiting the bound again
+        const plan = planHung ? undefined : await planWithin($, state, PLAN_READ_MS)
+        if (plan === undefined) return undefined
+        const inPlan = (slug: string) => plan.crews.some(c => isRecord(c) && c.slug === slug)
+        if (crewLine !== undefined && inPlan(crewLine)) return { crew: crewLine, role: roleLine }
+        const named = labels.find(p => p !== undefined && DIRECT_ROLES.has(p.role) && inPlan(p.slug))
+        return named === undefined ? undefined : { crew: named.slug, role: named.role }
+      })
     }
     if (caller?.crew === undefined && !startsProjectManager && direct === undefined) return result
     // the name agent.spawn recorded, which the report file will carry

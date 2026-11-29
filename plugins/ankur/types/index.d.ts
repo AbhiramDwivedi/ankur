@@ -35,7 +35,7 @@ export type CrewView = {
   stuck: StuckView | null
 }
 
-export type NeedView = { id: string; kind: string; title: string; session: string; onYes: string; onNo: string }
+export type NeedView = { id: string; kind: string; title: string; session: string; onYes: string; onNo: string; detail: string; ref: string | null }
 export type DecisionView = { run: string; time: string; text: string; why: string }
 export type AdrView = { file: string; title: string; status: string }
 export type DiagramView = { heading: string; lines: string[] | null; source: string }
@@ -46,6 +46,8 @@ export type FloorView = {
   goal: string | null
   loadedAt: number
   eventLines: number
+  /** ISO time a finished run ended (plan has crews, all merged or dropped), else null. */
+  finishedAt: string | null
   crews: CrewView[]
   needs: NeedView[]
   decisions: DecisionView[]

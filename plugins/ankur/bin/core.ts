@@ -59,21 +59,8 @@ export const readJson = (p: string): any => {
 }
 export const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v)
 
-// A Workflow label as {slug, role, n}: strip a trailing -<n> (n >= 2) first, the last segment is the role, the rest the slug. Undefined when it has no role segment.
-export function parseLabel(label: string): { slug: string; role: string; n: number } | undefined {
-  if (typeof label !== 'string') return undefined
-  let rest = label
-  let n = 1
-  const m = /-(\d+)$/.exec(rest)
-  if (m) {
-    n = Number(m[1])
-    if (n < 2) return undefined
-    rest = rest.slice(0, m.index)
-  }
-  const cut = rest.lastIndexOf('-')
-  if (cut <= 0 || cut === rest.length - 1) return undefined
-  return { slug: rest.slice(0, cut), role: rest.slice(cut + 1), n }
-}
+// parseLabel lives in label.ts, which a hooks module may import; core.ts re-exports it for the bin callers.
+export { parseLabel } from './label.ts'
 
 // The repo's .claude/ankur.json as an object ({} when absent).
 export function configOf(repo: string): Obj {

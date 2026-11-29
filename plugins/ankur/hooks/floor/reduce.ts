@@ -4,6 +4,8 @@
 // Copied from the ankur web UI's reducer, unchanged except that the agent-type rename is inlined
 // (the original imports a Node built-in) and Run carries `messages`.
 // Run logs written before the rename name their agents by the old plugin name; OLD is that name.
+import { agentLabel, isAgentId, agentRole, agentWords, markerWords, stateWords } from './text.ts'
+
 const OLD = 'truss' // ankur-allow-truss
 const NEW = 'ankur'
 function agentTypeOf(type: string | null): string | null {
@@ -16,6 +18,7 @@ export type ActivityEvent = 'spawn' | 'stall' | 'tag' | 'report' | 'allowance-sp
 export interface Member {
   name: string
   type: string | null
+  role: string | null // the spawn line's `role`
   model: string | null
   effort: string | null
   state: MemberState
@@ -181,6 +184,23 @@ export function createReducer(): Reducer {
     return c
   }
 
+  // A member's place among the crew's id-named agents of its role, in the order they first appeared (1 for the first).
+  function nthOfRole(acc: CrewAcc, m: Member): number {
+    const role = agentRole(m.role, m.type)
+    let n = 0
+    for (const o of acc.members.values()) {
+      if (isAgentId(o.name) && agentRole(o.role, o.type) === role) n++
+      if (o === m) break
+    }
+    return Math.max(n, 1)
+  }
+
+  // A crew member's name in words, by name; an agent the crew has no member for is named as the name alone says.
+  function spokenName(acc: CrewAcc | undefined, name: string, slug: string): string {
+    const m = acc?.members.get(name)
+    return agentWords(m === undefined || acc === undefined ? name : agentLabel(name, slug, agentRole(m.role, m.type), nthOfRole(acc, m)), slug)
+  }
+
   function event(obj: Record<string, unknown>): 'version' | undefined {
     if (obj.v !== 1) return 'version'
     const kind = str(obj.event)
@@ -201,55 +221,59 @@ export function createReducer(): Reducer {
     let ev: ActivityEvent
     if (kind === 'incomplete') {
       ev = 'incomplete'
-      text = `workflow run ${str(obj.run) ?? ''} incomplete`
+      text = stateWords.workflowStopped
     } else {
       const isProjectManager = agent === slug
       let m = isProjectManager ? acc.projectManager : (acc.members.get(agent) ?? null)
       if (m === null) {
-        m = { name: agent, type: null, model: null, effort: null, state: 'spawned', detail: null, ts, agentId: null, purpose: null, task: null }
+        m = { name: agent, type: null, role: null, model: null, effort: null, state: 'spawned', detail: null, ts, agentId: null, purpose: null, task: null }
         if (isProjectManager) acc.projectManager = m
         else acc.members.set(agent, m)
       }
       m.ts = ts
       if (kind === 'spawn') {
-        ev = 'spawn'
         m.type = agentTypeOf(str(obj.type))
+        m.role = str(obj.role)
+      }
+      const who = agentWords(agentLabel(agent, slug, agentRole(m.role, m.type), nthOfRole(acc, m)), slug)
+      if (kind === 'spawn') {
+        ev = 'spawn'
         m.model = str(obj.model)
         m.effort = str(obj.effort)
         m.agentId = str(obj.agentId)
         if (m.agentId !== null) spawnBy.set(m.agentId, str(obj.by)) // internal: never on Member
         m.state = 'spawned'
         m.detail = null
-        text = `${agent} spawned`
+        text = `${who} ${stateWords.spawned(false)}`
       } else if (kind === 'stall') {
         ev = 'stall'
         const minutes = typeof obj.minutes === 'number' ? obj.minutes : 0
         m.state = 'stalled'
         m.detail = `${minutes} min`
-        text = `${agent} stalled ${minutes} min`
+        text = `${who} ${stateWords.stalled(minutes)}`
       } else if (kind === 'tag') {
         ev = 'tag'
         const tag = str(obj.tag) ?? ''
         m.state = 'tagged'
         m.detail = tag
-        text = `${agent} sent ${tag}`
+        text = `${who} ${stateWords.tagged}`
       } else if (kind === 'report') {
         ev = 'report'
         const marker = str(obj.marker)
         m.state = 'reported'
         m.detail = marker
-        text = marker === null ? `${agent} reported` : `${agent} reported ${marker}`
+        text = marker === null ? `${who} ${stateWords.reported}` : `${who} ${stateWords.reported} ${markerWords(marker)}`
       } else if (kind === 'allowance-spent') {
         ev = 'allowance-spent'
         m.state = 'allowance-spent'
         m.detail = null
-        text = `${agent} spent the rework allowance`
+        text = `${who} ${stateWords.allowanceSpent}`
       } else {
         ev = 'fetch'
         const what = str(obj.url) ?? str(obj.query)
         m.state = 'fetched'
         m.detail = what
-        text = `${agent} fetched ${what ?? ''}`
+        text = `${who} ${stateWords.fetched(what ?? '')}`
       }
     }
     const act: Stamped = { ts, agent, event: ev, text, seq: ++seq }
@@ -327,7 +351,7 @@ export function createReducer(): Reducer {
     for (const p of pairs.values()) {
       const slug = (p.from !== '' ? resolve(p.from) : undefined) ?? (p.to !== '' ? resolve(p.to) : undefined)
       if (slug === undefined) continue
-      const act: Stamped = { ts: p.ts, agent: p.from, event: 'message', text: `${p.from} to ${p.to}: ${p.summary}`, seq: p.seq }
+      const act: Stamped = { ts: p.ts, agent: p.from, event: 'message', text: `${agentWords(p.from, slug)} to ${agentWords(p.to, slug)}: ${markerWords(p.summary)}`, seq: p.seq }
       if (newerOrEqual(act, messageLatest.get(slug) ?? null)) messageLatest.set(slug, act)
     }
 
@@ -346,7 +370,12 @@ export function createReducer(): Reducer {
         owns: pc === undefined ? [] : [...pc.owns],
         projectManager: acc?.projectManager === null || acc === undefined ? null : { ...acc.projectManager },
         members: acc === undefined ? [] : [...acc.members.values()].map((m) => ({ ...m })),
-        latest: latest === null ? null : { ts: latest.ts, agent: latest.agent, event: latest.event, text: latest.text },
+        // a spawn of a crew that is finished reads "no report recorded", as its member row does
+        latest: latest === null ? null : {
+          ts: latest.ts, agent: latest.agent, event: latest.event,
+          text: latest.event === 'spawn' && (pc?.status === 'merged' || pc?.status === 'dropped')
+            ? `${spokenName(acc, latest.agent, slug)} ${stateWords.spawned(true)}` : latest.text,
+        },
         estAgents: pc?.estAgents ?? null,
         stuck: stuckOf(acc, pc?.status ?? null, planned),
         qc: qcFor(slug),

@@ -53,6 +53,7 @@ const CORE_COMMANDS: Record<string, Cmd> = {
   'tests-check': async (f) => (await import('./factory/crew.ts')).cmdTestsCheck(f),
   'commit-trailers': async (f) => (await import('./factory/crew.ts')).cmdCommitTrailers(f),
   finish: async (f) => (await import('./factory/finish.ts')).cmdFinish(f),
+  'floor-captures': async (f) => (await import('./factory/floor-captures.ts')).cmdFloorCaptures(f),
   land: async (f) => (await import('./factory/finish.ts')).cmdLand(f),
   doctor: async (f) => (await import('./factory/doctor.ts')).cmdDoctor(f),
   'find-run': async (f) => (await import('./factory/runs.ts')).cmdFindRun(f),

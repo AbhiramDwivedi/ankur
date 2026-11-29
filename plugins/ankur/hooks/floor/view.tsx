@@ -5,8 +5,8 @@ import type { Elements } from 'claude-code'
 import type { CrewView, FloorView, Tab } from './types.ts'
 import type { FillView } from '../../types/index.d.ts'
 import type { Verb } from './actions.ts'
-import { GLYPH, HOTKEY, TONE } from './style.ts'
-import { TEXT } from './text.ts'
+import { GLYPH, HOTKEY, TONE, VERDICT_TONE, WIDTH } from './style.ts'
+import { TEXT, cutAtWord } from './text.ts'
 import { band } from './view/band.tsx'
 import { crews } from './view/crews.tsx'
 import { move } from './view/move.tsx'
@@ -110,33 +110,65 @@ export interface PaneData {
 
 export const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, Math.max(1, n - 1))}${GLYPH.ellipsis}` : t)
 
-// The goal, the status line and the hint that the keys need the focus; with no run, the message and how to start one.
+// A string with its whole-word PASS and FAIL drawn bold in their tones; the words stay in place. Put the result inside a Text.
+export function verdictText(el: El, text: string) {
+  const { Text } = el
+  return text.split(/\b(PASS|FAIL)\b/).flatMap((part, i) =>
+    part === 'PASS' || part === 'FAIL'
+      ? [<Text key={i} bold color={VERDICT_TONE[part]}>{part}</Text>]
+      : part === '' ? [] : [part])
+}
+
+// The counts after the title: merged of all and running, the stuck count in the attention tone; a finished run says so instead.
+function headerCounts(el: El, v: FloorView) {
+  const { Box, Text } = el
+  if (v.finishedAt !== null) return <Text color={TONE.done}>{TEXT.finished(v.finishedAt.slice(0, 10))}</Text>
+  const n = countsOf(v)
+  return (
+    <Box flexDirection="row" columnGap={2}>
+      <Text>{TEXT.crews.tally(n.merged, n.total)}{GAP}{n.running} {TEXT.running}</Text>
+      {n.stuck > 0 && <Text color={TONE.attention}>{n.stuck} {TEXT.stuck}</Text>}
+      {v.source === 'fixture' && <Text dimColor>{TEXT.sample}</Text>}
+    </Box>
+  )
+}
+
+// Cells the header counts take, from the same words headerCounts draws, so the title can be cut at a word to the room left.
+function headerCountsWidth(v: FloorView): number {
+  if (v.finishedAt !== null) return [...TEXT.finished(v.finishedAt.slice(0, 10))].length
+  const n = countsOf(v)
+  const parts = [`${TEXT.crews.tally(n.merged, n.total)}${GAP}${n.running} ${TEXT.running}`,
+    ...(n.stuck > 0 ? [`${n.stuck} ${TEXT.stuck}`] : []), ...(v.source === 'fixture' ? [TEXT.sample] : [])]
+  return [...parts.join(GAP)].length
+}
+
+// The short title and the counts on one line, then a line of its own when the pane is not focused; with no run, the message and how to
+// start one; before the first read, only that it is reading.
 function header(el: El, d: PaneData) {
   const { Box, Text } = el
   const v = d.view
-  const hint = d.isFocused ? null : <Text dimColor wrap="wrap">{TEXT.focusHint}</Text>
+  const hint = d.isFocused ? null : <Text color={TONE.attention} wrap="wrap">{TEXT.focusHint}</Text>
   if (v.source === 'none') {
     return (
       <Box flexDirection="column">
         {v.error !== null
           ? <Text bold color={TONE.fail} wrap="wrap">{v.error}</Text>
           : <Text bold wrap="wrap">{TEXT.noRun}</Text>}
-        <Text dimColor wrap="wrap">{TEXT.noRunHint}</Text>
+        <Text dimColor wrap="wrap">{v.error !== null ? TEXT.openAgain : TEXT.noRunHint}</Text>
         {hint}
       </Box>
     )
   }
-  const n = countsOf(v)
-  const parts = [
-    `${n.merged}/${n.total} ${TEXT.merged}`,
-    `${n.running} ${TEXT.running}`,
-    ...(n.stuck > 0 ? [`${n.stuck} ${TEXT.stuck}`] : []),
-    v.source === 'fixture' ? TEXT.fixture : `${v.eventLines} ${TEXT.events}`,
-  ]
+  const withCounts = d.columns >= WIDTH.HEADER_COUNTS_MIN
+  const room = Math.max(WIDTH.HEADER_MIN_TITLE, d.columns - (withCounts ? headerCountsWidth(v) + [...GAP].length : 0))
+  const title = cutAtWord(v.goal ?? TEXT.band.noGoal, Math.min(room, WIDTH.TITLE_MAX))
   return (
     <Box flexDirection="column">
-      <Text bold wrap="wrap">{v.goal ?? TEXT.band.noGoal}</Text>
-      <Text dimColor wrap="wrap">{parts.join(GAP)}{d.isFocused ? '' : `${GAP}${TEXT.focusHint}`}</Text>
+      <Box flexDirection="row" columnGap={2}>
+        <Box flexShrink={1} minWidth={WIDTH.HEADER_MIN_TITLE}><Text bold wrap="truncate-end">{title}</Text></Box>
+        {d.columns >= WIDTH.HEADER_COUNTS_MIN && <Box flexShrink={0}>{headerCounts(el, v)}</Box>}
+      </Box>
+      {hint}
     </Box>
   )
 }
@@ -151,10 +183,13 @@ function tabRow(el: El, d: PaneData, k: PaneCalls) {
       {TABS.map(t => {
         const active = t.id === d.tab
         const label = t.id === 'move' && needs > 0 ? TEXT.tabs.withCount(t.label, needs) : t.label
+        // autoFocus acts only when a Button mounts: the keyed Box makes the newly active tab mount again, so the focus follows the tab
         return (
-          <Button key={`tab${t.id}`} plain hotkey={t.hotkey} {...(active && d.preview === null ? { autoFocus: true as const } : {})} onPress={() => k.onTab(t.id)}>
-            {active ? <Text bold underline>{label}</Text> : <Text dimColor>{label}</Text>}
-          </Button>
+          <Box key={`tabbox${t.id}${active ? 'on' : 'off'}`}>
+            <Button key={`tab${t.id}`} plain hotkey={t.hotkey} {...(active && d.preview === null ? { autoFocus: true as const } : {})} onPress={() => k.onTab(t.id)}>
+              {active ? <Text bold underline>{label}</Text> : <Text dimColor>{label}</Text>}
+            </Button>
+          </Box>
         )
       })}
     </Box>
@@ -164,6 +199,8 @@ function tabRow(el: El, d: PaneData, k: PaneCalls) {
 export function pane(el: El, d: PaneData, k: PaneCalls) {
   const { Box, Text } = el
   const v = d.view
+  // nothing has read a run yet: say so, and draw nothing else
+  if (v.source === 'none' && v.error === null && v.loadedAt === 0) return <Text dimColor>{TEXT.reading}</Text>
   const body = v.source === 'none' ? <Text dimColor>{TEXT.noRunOpen}</Text>
     : d.tab === 'crews' ? crews(el, d, k) : d.tab === 'move' ? move(el, d, k)
     : d.tab === 'decisions' ? decisions(el, d) : d.tab === 'adrs' ? adrs(el, d) : design(el, d, k)
@@ -182,7 +219,7 @@ export function glance(el: El, v: FloorView) {
   const n = countsOf(v)
   return (
     <Box flexDirection="column">
-      <Text bold>{n.merged}/{n.total} {TEXT.merged}</Text>
+      <Text bold>{TEXT.crews.tally(n.merged, n.total)}</Text>
       <Text>{timeline(v.crews)}</Text>
       {n.needs > 0 && <Text color={TONE.attention}>{n.needs} {TEXT.needYou}</Text>}
     </Box>

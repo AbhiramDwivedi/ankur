@@ -8,6 +8,7 @@ export const GLYPH = {
   need: '◆',
   ellipsis: '…',
   range: '–',
+  arrow: '→',
 } as const
 
 // Engine ThemeKeys only.
@@ -29,7 +30,7 @@ export const WIDTH = {
   SLUG_COL: 44,
   STATUS_COL: 9,
   AGENTS_COL: 6,
-  TIME_COL: 12,
+  DATE_COL: 14,
   ADR_STATUS_COL: 11,
   ADR_STATUS_PAD: 10,
   WIDE: 100,
@@ -39,7 +40,20 @@ export const WIDTH = {
   SLUG_MIN: 12,
   GLYPH_COL: 2, // a crew row's glyph column
   GOAL_CLIP: 400,
+  TITLE_MAX: 60, // the short title as the band and the pane header draw it
+  TITLE_LOAD_MAX: 80, // the short title as the loader keeps it
+  HEADER_MIN_TITLE: 12, // cells of title the pane header keeps when it drops the counts
+  HEADER_COUNTS_MIN: 40, // below this many cells the header drops its counts
 } as const
+
+// Stage status to its tone; running has none and reads bold.
+export const STATUS_TONE = { merged: TONE.done, running: undefined, planned: TONE.quiet, dropped: TONE.quiet, stuck: TONE.attention } as const
+
+// A verdict word to its tone.
+export const VERDICT_TONE = { PASS: TONE.done, FAIL: TONE.fail } as const
+
+// Cells a crew row is indented under its stage heading.
+export const CREW_INDENT = 2
 
 // How far an expanded crew's lines are indented, in cells.
 export const INDENT = 4
@@ -54,7 +68,7 @@ export const HOTKEY = {
   actions: { restart: 'r', successor: 's', replan: 'p', ask: 'k' },
   inbox: { approve: 'p', reject: 'r', own: 'w' },
   preview: { confirm: 'o', cancel: 'x' },
-  design: { prev: 'b', next: 'n', left: 'h', right: 'l' },
+  design: { prev: 'b', next: 'n' },
   band: { floor: 'f' },
 } as const
 

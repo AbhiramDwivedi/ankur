@@ -4,6 +4,8 @@ The factory floor shows an ankur run inside Claude Code: a band above the prompt
 
 The floor only reads. It never writes to a run folder or to your inbox, and it never sends anything to your session. An action in the Your move tab puts a line in your prompt box; only your own Enter sends it. Steps 1 to 8 change nothing. Steps 9 and 15 to 21 fill your prompt box. Steps 16 and 17 end with you pressing Enter, which decides a real inbox item: pick an item you mean to decide.
 
+A crew that changes the floor is also checked by the engine, not only by hand: `factory.ts floor-captures --dir <ankur dir> --slug <slug>` opens `/floor` on the run's own data in a fresh `claude` inside tmux at 80x24, 120x40 and 200x50, and writes the three captures and a record under `<ankur dir>/captures/<slug>/`. `land` and `finish` refuse a QC PASS for such a crew unless the record names its head, the three widths and the run dir, and the QC report lists each capture under `## Live captures read`. Capture needs tmux (Linux, macOS, WSL); the gate itself runs everywhere.
+
 The command is `/floor`. The engine serves a registered command as `/<name>`, with no plugin prefix, so it is never `/ankur:floor`.
 
 The floor starts only in sessions the engine marks interactive (a person at the prompt). A `claude -p` run or the Agent SDK shows no band and has no `/floor`. Steps 13 (remote control) and 14 (the desktop app) are where this gets checked on those surfaces.

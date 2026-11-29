@@ -2574,10 +2574,19 @@ async function testsGuard(crew) {
   throw new Stop('BLOCKED', `${lines.length ? `These commits touch acceptance-test files a tester wrote:\n${lines.join('\n')}` : `the tests check did not pass:\n${r.out}`}\nThe QC engineer fails any builder or resolver commit that touches them, so the crew stops before QC. Drop those commits from the crew branch (or have the tester make the change) and resume.`, 'tests')
 }
 
-// the same rule as register.ts qcRuling and markerOf: the first non-empty line decides
+// the same rule as register.ts verdictLine (qcRuling and markerOf): skip blank and heading lines, except a heading whose
+// trimmed text is exactly "VERDICT: PASS" or "VERDICT: FAIL", which is read as that line; the template line "VERDICT: PASS | ..." is no verdict
 function verdictOf(text) {
-  const lines = unbannered(text).split('\n')
-  const first = (lines.find((l) => l.trim() !== '') || '').trimStart()
+  let first = ''
+  for (const raw of unbannered(text).split('\n')) {
+    const line = raw.trimStart()
+    if (line.trim() === '') continue
+    const h = /^#{1,6}\s+(.*)$/.exec(line)
+    if (h === null) { first = line; break }
+    const t = h[1].trim()
+    if (t === 'VERDICT: PASS' || t === 'VERDICT: FAIL') { first = t; break }
+  }
+  if (/^VERDICT: (PASS|FAIL) \| /.test(first)) return undefined
   if (first.startsWith('VERDICT: PASS')) return 'PASS'
   if (first.startsWith('VERDICT: FAIL')) return 'FAIL'
   return undefined
@@ -3006,6 +3015,18 @@ function reaskLines(crew, prev) {
   ]
 }
 
+// A crew that owns floor files cannot pass QC without live captures of the floor; land and finish read the report's heading.
+function floorCaptureLines(crew) {
+  const owns = Array.isArray(crew.e.owns) ? crew.e.owns : []
+  if (!owns.some((p) => /^plugins\/ankur\/hooks\/floor(\/|$)/.test(String(p).replace(/\\/g, '/')))) return []
+  const dir = `${F.dir}/captures/${crew.slug}`
+  return [
+    `This crew changes the factory floor, so it needs live captures of the floor in a fresh claude session on this run's data. Read ${dir}/record.json: its head must be ${crew.head}. If it is missing or names another head, run \`node ${F.plugin}/bin/factory.ts floor-captures --dir ${F.dir} --slug ${crew.slug}\` (it needs tmux; with none, say so and FAIL for lack of captures). Then read 80x24.txt, 120.txt and 200.txt in ${dir} and rule on what the screens show at each width: truncated or wrapped text, cut-off rows, stale or fixture data, empty panes.`,
+    'End your report with the heading "## Live captures read" and one line per file you read, in the form "- 80x24.txt", "- 120.txt", "- 200.txt". A PASS without all three lines is refused at merge.',
+    '',
+  ]
+}
+
 function qcPrompt(crew, ruling = null) {
   const e = crew.e
   const wt = e.worktree
@@ -3044,6 +3065,7 @@ function qcPrompt(crew, ruling = null) {
     TRUST_PATH_LINE,
     writtenRuleLine(crew),
     '',
+    ...floorCaptureLines(crew),
     ...reQcLines(crew),
     ...(ruling || []),
     ...(earlier.paths.length || earlier.last

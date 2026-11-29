@@ -9,6 +9,7 @@ import { CliError, configOf, flat, isObj, need, parseLabel, readJson, refuse, st
 import type { Flags, Obj } from '../core.ts'
 import { refreshLease, releaseLease, takeLease } from '../lock.ts'
 import { ltcCrewGate } from '../guard.ts'
+import { closeIfRunEnded } from '../inbox.ts'
 import { crewCost } from '../cost.ts'
 import { ledgerAppend } from '../ledger.ts'
 import { goalOf } from '../../hooks/intake.ts'
@@ -109,6 +110,39 @@ function acceptanceAfterLanding(dir: string, wt: string, slug: string, crew: Obj
   }
 }
 
+const FLOOR_PREFIX = 'plugins/ankur/hooks/floor/'
+const CAPTURE_WIDTHS = ['80x24', '120', '200']
+const CAPTURE_HEADING = '## Live captures read'
+
+// A crew whose diff touches the floor needs live captures (floor-captures) taken on its head, in this run dir, at three widths,
+// and a QC report that lists each file it read. Reads files only; returns the refusal text, or undefined when the crew is not held.
+function floorCaptureRefusal(wt: string, dir: string, slug: string, base: string, head: string, qcText: string): string | undefined {
+  const diff = run(wt, ['-c', 'core.quotepath=off', 'diff', '--name-only', '--no-renames', base, head])
+  if (diff.status !== 0) return `live floor captures: git diff ${base}..${head} failed, so the crew's floor change cannot be ruled out`
+  if (!diff.out.split('\n').some((n) => flat(n.trim()).startsWith(FLOOR_PREFIX))) return undefined
+  const how = `make them with: node plugins/ankur/bin/factory.ts floor-captures --dir ${flat(dir)} --slug ${slug} (needs tmux), then list each file under "${CAPTURE_HEADING}" in the QC report`
+  const cdir = path.join(dir, 'captures', slug)
+  let rec: any
+  try { rec = readJson(path.join(cdir, 'record.json')) } catch { rec = undefined }
+  if (!isObj(rec)) return `live floor captures missing: crew ${slug} changes ${FLOOR_PREFIX} and ${flat(cdir)}/record.json holds none; ${how}`
+  if (rec.head !== head) return `live floor captures are stale: the record names head ${String(rec.head)}, the crew head is ${head}; ${how}`
+  const widths = Array.isArray(rec.widths) ? rec.widths : []
+  const lacking = CAPTURE_WIDTHS.filter((w) => !widths.includes(w) || !existsSync(path.join(cdir, `${w}.txt`)))
+  if (lacking.length > 0) return `live floor captures incomplete: no capture for ${lacking.join(', ')}; ${how}`
+  const same = (a: unknown, b: string): boolean => {
+    if (typeof a !== 'string') return false
+    const real = (p: string): string => { try { return flat(realpathSync(p)) } catch { return flat(path.resolve(p)) } }
+    return real(a) === real(b)
+  }
+  if (!same(rec.runDir, dir)) return `live floor captures were taken on ${String(rec.runDir)}, not on this run dir ${flat(dir)}; ${how}`
+  const at = qcText.indexOf(CAPTURE_HEADING)
+  const section = at < 0 ? '' : qcText.slice(at + CAPTURE_HEADING.length).split(/^#{1,6}\s/m)[0] ?? ''
+  const named = new Set([...section.matchAll(/^\s*[-*]\s*`?(?:[^\s`]*[\\/])?(80x24|120|200)\.txt/gm)].map((m) => m[1]))
+  const unread = CAPTURE_WIDTHS.filter((w) => !named.has(w))
+  if (unread.length > 0) return `the QC report does not name each capture it read under "${CAPTURE_HEADING}": missing ${unread.map((w) => `${w}.txt`).join(', ')}; the QC engineer reads the captures in ${flat(cdir)} and lists them`
+  return undefined
+}
+
 // Merge step for one crew whose newest QC is a clean PASS. Fails closed: any doubt is a refusal.
 // `gates` (land) switches the red and QC gates by the crew's booleans; absent, both are on (finish, a full crew).
 // `runId` names the run in the retire event of the crew's own branch (land has none: 'land').
@@ -143,6 +177,10 @@ function mergeCrew(f: Flags, dir: string, repo: string, target: string, crew: Ob
   if (cfgRefusal !== undefined) return { refused: cfgRefusal }
   const gate = ltcCrewGate(repo, dir, slug, { qcText: latestQc(slug, qcFiles, since)?.text ?? null, base: ltcBase.out, head: ltcHead.out })
   if (gate.refused !== undefined) return { refused: gate.refused }
+  if (needQc) {
+    const floor = floorCaptureRefusal(wt, dir, slug, ltcBase.out, ltcHead.out, latestQc(slug, qcFiles, since)?.text ?? '')
+    if (floor !== undefined) return { refused: floor }
+  }
   const allowance = intOr(plan.reworkAllowance, 1, 0)
   if (fails > allowance) return { refused: `rework allowance spent: ${fails} QC FAILs, allowance ${allowance}` }
   const red = needRed ? redRecord(dir, slug) : undefined
@@ -192,6 +230,8 @@ function mergeCrew(f: Flags, dir: string, repo: string, target: string, crew: Ob
     const entry = fresh.crews.find((c: Obj) => isObj(c) && c.slug === slug)
     if (entry !== undefined) entry.status = 'merged'
   })
+  // the last crew of the plan has merged: the run is over, so its non-blocking inbox items close (a failure here never undoes the merge)
+  closeIfRunEnded(repo, dir, fresh)
   if (gates !== undefined) appendDecision(dir, `crew ${slug} merged into ${target} at ${head} | land: process ${gates.process}, qc ${gates.qc}, red ${gates.red}${red !== undefined ? `, red record exit ${red.exit}` : ''}${needQc && ruling !== undefined ? `, QC PASS on ${ruling.head}` : ''}`)
   else appendDecision(dir, `crew ${slug} merged into ${target} at ${head} | QC PASS on ${ruling?.head}, red record exit ${red?.exit}, patch ${patch}, acceptance test green on the merged head`)
   // contract-025 section 4: the merge is final by now, so a ledger failure is a decision line, never a refusal

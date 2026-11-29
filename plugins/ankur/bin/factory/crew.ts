@@ -6,6 +6,7 @@ import path from 'node:path'
 import { configOf, isObj, need, refuse, repoPathOf, str, usage } from '../core.ts'
 import type { Flags, Obj } from '../core.ts'
 import { withLock } from '../lock.ts'
+import { closeIfRunEnded } from '../inbox.ts'
 import { concludeFrontmatterMerge, docOfFragment } from '../fragments.ts'
 import { knowledgeShas } from './decisions.ts'
 import { frontmatter, ownStampFragment, ruleBookkeepingOnly, withoutBookkeeping } from './rule-bookkeeping.ts'
@@ -140,8 +141,9 @@ export function cmdMarkMerged(f: Flags): Obj {
       ? `knowledge config gate: ${br} has no fork point with the pre-merge tip of ${target}`
       : (knowledgeConfigRefusal(repo, fork, crewHead) ?? landedWhy(pre.old, pre.landed))
   if (cfgWhy !== undefined) throw refuse({ ok: false, slug, merged: false, why: cfgWhy })
-  patchPlan(dir, (p) => { const e = p.crews.find((x: Obj) => isObj(x) && x.slug === slug); if (e !== undefined) e.status = 'merged' })
+  const marked = patchPlan(dir, (p) => { const e = p.crews.find((x: Obj) => isObj(x) && x.slug === slug); if (e !== undefined) e.status = 'merged' })
   appendDecision(dir, `${slug} marked merged | ${br} is an ancestor of ${target}`)
+  closeIfRunEnded(repo, dir, marked)
   return { ok: true, slug, status: 'merged' }
 }
 // Adds one glob to a crew's owns in plan.json under the plan lock, so the PM never hand-edits the plan, and logs a decision line.

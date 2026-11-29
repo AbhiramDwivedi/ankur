@@ -15,12 +15,14 @@ import { PREVIEW_KEY, scrollStep } from './style.ts'
 import { TEXT } from './text.ts'
 
 const PANE = 'ankur-floor'
+// the `key` of the band's Floor Button: the AbovePrompt hook passes it to band(), and `ui.press` matches on it
+export const BAND_FLOOR_KEY = 'floor'
 const TITLE = 'Factory floor'
 const POLL_MS = 5000
 // the wait that puts the preview's scroll after the draw that holds it
 const REVEAL_MS = 30
 
-const view = atom({ plugin: 'ankur', key: 'view' } as const, emptyView(), { shape: 'view-1' })
+const view = atom({ plugin: 'ankur', key: 'view' } as const, emptyView(), { shape: 'view-2' })
 const tab = atom({ plugin: 'ankur', key: 'tab' } as const, 'crews' as Tab, { shape: 'tab-1' })
 const expanded = atom({ plugin: 'ankur', key: 'expanded' } as const, null as string | null, { shape: 'exp-1' })
 const showDone = atom({ plugin: 'ankur', key: 'showDone' } as const, false, { shape: 'done-1' })
@@ -35,12 +37,44 @@ const preview = atom({ plugin: 'ankur', key: 'preview' } as const, null as strin
 const fill = atom({ plugin: 'ankur', key: 'fill' } as const, null as FillView | null, { shape: 'fill-1' })
 
 // the slice of $.fs the floor reads with, built where a hook calls it (a const bound to a function, so the engine's scan follows `$` into it)
+// The session's id, or undefined when the engine gives none: the floor then shows the newest run.
+const sessionIdOf = async ($: any): Promise<string | undefined> => {
+  try {
+    const id = await $.session.id()
+    return typeof id === 'string' && id !== '' ? id : undefined
+  } catch {
+    return undefined
+  }
+}
+
 const fsOf = ($: any): Fs => ({
   read: (p, o) => $.fs.read(p, o ?? {}),
   stat: p => $.fs.stat(p),
   list: p => $.fs.list(p),
   exists: p => $.fs.exists(p),
 })
+
+// Opens the floor pane and puts the keys in it. An open id only retitles a pane that is already placed, and never moves the
+// keys, so the pane is closed first and opened again with the focus request: the side panel then takes the keys.
+async function takePane($: any): Promise<{ isPlaced: boolean }> {
+  try {
+    const idle = (await $.ui.panes()).some((p: { id: string; isFocused: boolean }) => p.id === PANE && !p.isFocused)
+    if (idle) await $.ui.close({ id: PANE })
+  } catch {
+    // a host with no pane list or close (the test kit) opens the pane as before, and the keys stay where they were
+  }
+  return $.ui.open({ id: PANE, title: TITLE, focus: true })
+}
+
+// Moves the focus ring onto the tab that just became active: autoFocus acts only when the pane first takes the keys, so a later
+// tab change would leave the ring (and Enter) on the tab the person left. A refusal leaves the ring where it was.
+async function focusTab($: any, id: string): Promise<void> {
+  try {
+    await $.ui.focus({ requestId: PANE, key: `tab${id}` })
+  } catch {
+    // a host with no focus call (the test kit) keeps the ring where it was
+  }
+}
 
 // Scrolls the open preview into the pane's visible rows. The engine answers a refusal as a resolved `{ deny }`, not a
 // throw, so the result is read and a deny is logged along with a throw.
@@ -128,15 +162,16 @@ export function setupFloor(on: On): void {
   // One poll: what changed in the target, folded into a view; null when nothing did (no redraw).
   // It takes an fs adapter and the time, never `$`: each hook builds the adapter where it calls.
   const refresh = async (fs: Fs, now: number): Promise<FloorView | null> => {
-    if (busy || target === null) return null
+    if (busy) return null
     busy = true
     let next: FloorView
     try {
-      next = target.kind === 'fixture'
+      // no run to read: the read still happened, so the pane says so and no longer says it is reading
+      next = target === null ? emptyView(null, now) : target.kind === 'fixture'
         ? await fixtureView(fs, target.path, now)
         : await loader.poll(fs, target.path, now)
     } catch (err) {
-      next = emptyView(TEXT.readFailed(target.path, String((err as Error)?.message ?? err)))
+      next = emptyView(TEXT.readFailed(target!.path, String((err as Error)?.message ?? err)), now)
     } finally {
       busy = false
     }
@@ -163,7 +198,7 @@ export function setupFloor(on: On): void {
       const kept = await read($, view)
       if (kept.source !== 'none' && kept.dir !== null) target = { kind: kept.source, path: kept.dir }
       else {
-        const dir = await newestRunDir(fs, e.cwd)
+        const dir = await newestRunDir(fs, e.cwd, await sessionIdOf($))
         if (dir !== null) target = { kind: 'run', path: dir }
       }
       const first = await refresh(fs, await $.clock.now())
@@ -184,23 +219,32 @@ export function setupFloor(on: On): void {
     if (args[0] === 'fixture' && args[1]) target = { kind: 'fixture', path: slash(args[1]) }
     else if (args[0]) target = { kind: 'run', path: slash(args[0]).replace(/(.)\/+$/, '$1') }
     else if (target === null) {
-      const dir = await newestRunDir(fs, cwd)
+      const dir = await newestRunDir(fs, cwd, await sessionIdOf($))
       if (dir !== null) target = { kind: 'run', path: dir }
     }
     lastJson = ''
     const got = await refresh(fs, await $.clock.now())
     if (got !== null) await update($, view, () => got)
-    const { isPlaced } = await $.ui.open({ id: PANE, title: TITLE, focus: true })
+    const { isPlaced } = await takePane($)
     const v = await read($, view)
+    if (v.source === 'none' && v.error !== null && target !== null) return { text: TEXT.commandUnreadable(v.error) }
     const what = v.source === 'none' ? (v.error ?? 'no ankur run found') : `${v.source} ${v.dir}`
     return { text: `Factory floor ${isPlaced ? 'opened' : 'is not placed on this surface'}: ${what}` }
+  })
+
+  // The band's Floor press (Enter, a click, or its f key) opens the pane here, not in the Button's onPress: that closure keeps
+  // the `$` of the draw, which the engine counts as an open nobody asked for, and the pane then waits undrawn below 144 columns.
+  // The `$` of the press hook is the person's press, so the open is placed at any width, as the command's is.
+  on('ui.press', { component: 'AbovePrompt', element: BAND_FLOOR_KEY }, async ($, e) => {
+    await takePane($)
+    return { element: e.element }
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const v = await read($, view)
     if (e.props.hasSurvey || v.source === 'none') return next(e)
     const el = $.ui.resolve(e) as any
-    return band(el, v, () => void $.ui.open({ id: PANE, title: TITLE, focus: true }), bandColumns(e.props))
+    return band(el, v, () => undefined, bandColumns(e.props), BAND_FLOOR_KEY)
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
@@ -232,7 +276,7 @@ export function setupFloor(on: On): void {
         scrollStep: scrollStep(columns),
       },
       {
-        onTab: t => void Promise.all([update($, tab, () => t), closeFill($)]),
+        onTab: t => void Promise.all([update($, tab, () => t), closeFill($)]).then(() => focusTab($, t)),
         onToggle: slug => void Promise.all([update($, expanded, cur => (cur === slug ? null : slug)), closeFill($)]),
         onToggleDone: () => void update($, showDone, cur => !cur),
         onDiagram: i => void Promise.all([update($, diagram, () => i), update($, diagramX, () => 0)]),

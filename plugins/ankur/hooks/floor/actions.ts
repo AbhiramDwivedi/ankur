@@ -59,7 +59,9 @@ export function typesCode(f: FillView): { kind: 'code' | 'answer'; code: string 
 
 // The inbox actions the floor offers for an item's kind: a plan approval is approved or rejected, a question is answered
 // in the client's own words. Any other kind is resolved in the session.
+// A persona install (`ref` starting `persona:`) is a yes or no, not an answer.
 export function inboxActions(n: NeedView): Verb[] {
+  if (n.kind === 'client-question' && typeof n.ref === 'string' && n.ref.startsWith('persona:')) return ['approve', 'reject']
   return n.kind === 'client-trigger' ? ['approve', 'reject'] : n.kind === 'client-question' ? ['answer'] : []
 }
 
