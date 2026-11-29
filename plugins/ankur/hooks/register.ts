@@ -1363,8 +1363,9 @@ export const RESUME_WRITE_REFUSAL = `${MARK} Refused: do not write a script or f
 // Ways to build, pipe or forward a command line that the position of a flag cannot be read from: eval, a substitution, a pipe to a shell,
 // xargs, find -exec, `"$@"`, `$*` and any variable expansion. Next to a claude command word, a resume flag anywhere in the text refuses.
 const FORWARDS_ARGS = /\beval\b|\$\(|`|\|\s*(?:ba|z|da)?sh\b|\bxargs\b|-exec(?:dir)?\b|\$[@*{\w]/
-// ANSI-C (`$'..'`) and locale (`$".."`) quoting, and a backslash before a separator, a quote or a backslash
-const UNCERTAIN_QUOTING = /\$['"]|\\[;&|"'\\]/
+// ANSI-C (`$'..'`) and locale (`$".."`) quoting, a backslash before a separator, a quote or a backslash, and `&>` (bash: a redirection; POSIX sh
+// and dash: `&` then `>`, a segment break), which `2>&1`, `>&` and `<&` are not
+const UNCERTAIN_QUOTING = /\$['"]|\\[;&|"'\\]|(?<![<>])&>/
 // The command segments of one line, or undefined when a separator cannot be classified with certainty. A segment ends at `;`, `&&`, `||`,
 // `|`, `&` and a newline outside quotes. A redirection (`2>&1`, `>&`, `<&`, `&>`, `>|`) is part of its command, never a separator. An
 // unclosed quote, an ANSI-C or locale quote (`$'`, `$"`) or an unquoted backslash is uncertain: the caller then reads the whole line.
@@ -1384,6 +1385,8 @@ function segmentsOf(line: string): string[] | undefined {
     // A backslash that ends the line is the continuation writesResume joins.
     if (c === '\\' && (line[i + 1] ?? '\r') !== '\r') return undefined
     if (c === '$' && (line[i + 1] === "'" || line[i + 1] === '"')) return undefined
+    // `&>f` is a redirection in bash but `&` then `>f` in POSIX sh and dash: the shell may break the segment where this reads none.
+    if (c === '&' && line[i + 1] === '>' && !/[<>]/.test(line[i - 1] ?? '')) return undefined
     if (c === '"' || c === "'") quote = c
     else if (c === ';' || c === '\n' || (c === '&' && !/[<>]/.test(line[i - 1] ?? '') && line[i + 1] !== '>') || (c === '|' && line[i - 1] !== '>')) {
       segs.push(line.slice(from, i))
@@ -1495,7 +1498,8 @@ export async function clientItemOpen($: $, dirs: string[]): Promise<boolean> {
         const row = JSON.parse(line)
         if (!isRecord(row) || typeof row.id !== 'string') continue
         if (row.op === 'open' && CLIENT_KINDS.has(String(row.kind))) open.add(row.id)
-        else if (row.op === 'resolve') resolved.add(row.id)
+        // the inbox fold lets a later client or pm row replace an engine close, so an engine row never closes the item here (fail closed)
+        else if (row.op === 'resolve' && row.by !== 'engine') resolved.add(row.id)
       } catch {
         // an unparsable line is not a row
       }

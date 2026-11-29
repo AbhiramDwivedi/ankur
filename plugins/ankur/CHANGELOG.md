@@ -2,6 +2,10 @@
 
 Newest first. The [README](README.md) covers what Ankur does and how to use it. The plugin was called truss before 0.36.0 and foundry before 0.12.0; entries below 0.36.0 use the old names. <!-- ankur-allow-truss --> Since 0.27.0, every entry uses the role names of the project manager rename: the project manager leads a crew, and the program manager (PM) is the main session.
 
+## 0.45.3 (2026-11-29)
+
+A security fix to the guard that stops an agent from answering the client's questions in the client's own session. A question the engine closed at the end of a run no longer switches the guard off, since a later client answer can still reopen it, and a command that uses `&>` next to claude and a resume flag is now read as a whole line, because `sh` and `dash` read `&>` as a break between two commands. Update with `claude plugin marketplace update ankur`, then `claude plugin update ankur@ankur`, then restart Claude Code.
+
 ## 0.45.2 (2026-11-29)
 
 A fix release from the review of the factory floor. The floor shows your own run and reads in plain words at every pane width, a crew that changes the floor can't merge until someone has seen it live, and ankur reads a report's verdict one way everywhere. Update with `claude plugin marketplace update ankur`, then `claude plugin update ankur@ankur`, then restart Claude Code.
