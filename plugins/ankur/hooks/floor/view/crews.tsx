@@ -1,8 +1,8 @@
 import type { El, PaneCalls, PaneData, StageSum } from '../view.tsx'
 import type { CrewView } from '../types.ts'
-import { GAP, glyph, stagesOf, verdictText } from '../view.tsx'
+import { GAP, crewCounts, glyph, noCountsWord, stagesOf, verdictText } from '../view.tsx'
 import { stuckActions } from '../actions.ts'
-import { CREW_INDENT, GLYPH, HOTKEY, INDENT, STATUS_TONE, TONE, WIDTH } from '../style.ts'
+import { CREW_INDENT, crewKey, GLYPH, HOTKEY, INDENT, STATUS_TONE, TONE, WIDTH } from '../style.ts'
 import { TEXT, agentWords, lineUp, markerWords, memberStateWords } from '../text.ts'
 import { preview } from './preview.tsx'
 
@@ -18,13 +18,13 @@ const stageTone = (g: string) =>
   g === GLYPH.stuck ? STATUS_TONE.stuck : g === GLYPH.merged ? STATUS_TONE.merged : g === GLYPH.running ? STATUS_TONE.running : STATUS_TONE.planned
 
 // A crew's counts in words, zero parts dropped, then its QC verdict: "10 agents  2 QC rounds  13 check runs  1 retry  QC PASS".
-// The agents are the crew's work agents and its retries, the same members its detail lists. A crew with no count says how it stands
+// The counts are the dashboard's too (crewCounts), so a crew reads the same in both. A crew with no count says how it stands
 // instead. Wraps between parts, so no part is ever cut or split: `width` is the cells the counts have.
 function countParts(c: CrewView): string[] {
-  const n = c.counts
+  const n = crewCounts(c)
   return [
-    n.work + n.retry > 0 ? TEXT.crews.agents(n.work + n.retry) : '', n.qc > 0 ? TEXT.crews.qcRounds(n.qc) : '',
-    n.runner > 0 ? TEXT.crews.checkRuns(n.runner) : '', n.retry > 0 ? TEXT.crews.retries(n.retry) : '',
+    n.agents > 0 ? TEXT.crews.agents(n.agents) : '', n.qc > 0 ? TEXT.crews.qcRounds(n.qc) : '',
+    n.checks > 0 ? TEXT.crews.checkRuns(n.checks) : '', n.retries > 0 ? TEXT.crews.retries(n.retries) : '',
   ].filter(p => p !== '')
 }
 
@@ -38,7 +38,8 @@ function countsText(el: El, c: CrewView, width: number) {
   const parts = standsIn(c) ? [c.latest as string] : countParts(c)
   const verdict = c.qc === null ? null : <Text>{TEXT.crews.qcVerdict} {verdictText(el, c.qc)}</Text>
   // the verdict is a part like the others, so it also stays whole: it is last, and drawn as its own styled Text
-  const lines = lineUp([...(parts.length > 0 ? parts : [TEXT.crews.noCounts(c.status)]), ...(c.qc === null ? [] : [`${TEXT.crews.qcVerdict} ${c.qc}`])], width)
+  const none = noCountsWord(c)
+  const lines = lineUp([...(parts.length > 0 || none === null ? parts : [none]), ...(c.qc === null ? [] : [`${TEXT.crews.qcVerdict} ${c.qc}`])], width)
   const line = (l: string[], last: boolean) => (
     <Text wrap="wrap">
       {(verdict !== null && last ? l.slice(0, -1) : l).join(GAP)}
@@ -58,7 +59,7 @@ function crewRow(el: El, c: CrewView, columns: number, onToggle: (slug: string) 
   const { Box, Text, Button } = el
   const tone = toneOf(c)
   const mark = <Text color={tone}>{glyph(c)}</Text>
-  const slug = <Button key={`t${c.slug}`} plain onPress={() => onToggle(c.slug)}>{c.slug}</Button>
+  const slug = <Button key={crewKey(c.slug)} plain onPress={() => onToggle(c.slug)}>{c.slug}</Button>
   const status = <Text bold={c.status === 'running' && !c.stuck} color={tone}>{statusWord(c)}</Text>
   const tier = tierOf(columns)
   const counts = <Box flexShrink={tier === 'narrow' ? 1 : 0} marginRight={2}>{countsText(el, c, columns - CREW_INDENT - WIDTH.GLYPH_COL)}</Box>
@@ -125,7 +126,11 @@ function crewDetail(el: El, c: CrewView, d: PaneData, k: PaneCalls) {
     }
     rows.push(<Box key={`r${c.slug}`} paddingLeft={indent}><Text wrap="wrap">{verdictText(el, TEXT.crews.checkRunsLine(runners.length, verdict))}</Text></Box>)
   }
-  if (c.members.length === 0) rows.push(<Box key={`n${c.slug}`} paddingLeft={indent}><Text dimColor>{TEXT.crews.noCounts(c.status)}</Text></Box>)
+  if (c.members.length === 0 && noCountsWord(c) !== null) rows.push(<Box key={`n${c.slug}`} paddingLeft={indent}><Text dimColor>{noCountsWord(c)}</Text></Box>)
+  // the crew's spend by role: "builder  10 spawns  4,120,331 tok  $12.40"
+  for (const r of d.view.cost?.crews.find(x => x.crew === c.slug)?.roles ?? []) {
+    rows.push(<Box key={`s${c.slug}${r.role}`} paddingLeft={indent}><Text wrap="wrap">{[r.role, TEXT.dashboard.spawns(r.spawns), TEXT.dashboard.tokens(r.tokens), TEXT.dashboard.usd(r.usd)].join(GAP)}</Text></Box>)
+  }
   const acts = stuckActions(c)
   if (acts.length > 0) {
     rows.push(
@@ -176,6 +181,16 @@ export function crews(el: El, d: PaneData, k: PaneCalls) {
     }
   }
   if (rows.length === 0) rows.push(<Text key="none" dimColor>{TEXT.crews.none}</Text>)
+  // the crews that spent outside the plan (main, hotfix, unattributed): the tab's last group, after the plan's crews and the fold line
+  const tail: any[] = []
+  const planned = new Set(d.view.crews.map(c => c.slug))
+  const outside = (d.view.cost?.crews ?? []).filter(c => !planned.has(c.crew))
+  if (outside.length > 0) {
+    tail.push(<Box key="ob" height={1} />, <Text key="oh" bold>{TEXT.dashboard.outsideCrews}</Text>)
+    for (const c of outside) {
+      tail.push(<Box key={`o${c.crew}`} paddingLeft={CREW_INDENT}><Text wrap="wrap">{[c.crew, TEXT.dashboard.tokens(c.tokens), TEXT.dashboard.usd(c.usd)].join(GAP)}</Text></Box>)
+    }
+  }
   let toggle = null
   if (folds) {
     const f = finishedLabel(finished)
@@ -194,6 +209,7 @@ export function crews(el: El, d: PaneData, k: PaneCalls) {
     <Box flexDirection="column">
       {rows}
       {toggle}
+      {tail}
     </Box>
   )
 }

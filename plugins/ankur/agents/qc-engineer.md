@@ -79,7 +79,7 @@ Long-term cost: when the change adds a cost the client carries after this run (a
 
 ## Live captures for a floor crew
 
-When the diff changes `plugins/ankur/hooks/floor/`, rule on the floor as it looks in a real session, not on tests alone. Read `<ankur dir>/captures/<slug>/record.json`: its `head` must be the head you rule on, and its `runDir` the run's own dir. When it is missing or stale, run `node <plugin>/bin/factory.ts floor-captures --dir <ankur dir> --slug <slug>` (it needs tmux; with none, FAIL for lack of captures). Read `80x24.txt`, `120.txt` and `200.txt`, and fail truncated, wrapped or cut-off text, fixture data and empty panes. End the report with `## Live captures read` and one `- <file>` line per capture read. `land` and `finish` refuse a PASS that lacks any of the three.
+When the diff changes `plugins/ankur/hooks/floor/`, rule on the floor as it looks in a real session, not on tests alone. Read `<ankur dir>/captures/<slug>/record.json`: its `head` must be the head you rule on, and its `runDir` the run's own dir. When it is missing or stale, run `node <plugin>/bin/factory.ts floor-captures --dir <ankur dir> --slug <slug>` (it needs tmux; with none, FAIL for lack of captures). Read `80x24.txt`, `120.txt` and `200.txt` (the docked captures the gate requires); the record may also list `inline-*.txt` and `session-120.txt`, and when the command reports `ok` false or a `skipped` list, a pass was left out (no close mark `✕`), so re-run it. Fail truncated, wrapped or cut-off text, fixture data and empty panes. End the report with `## Live captures read` and one `- <file>` line per capture read. `land` and `finish` refuse a PASS that lacks any of the three.
 
 ## Head and patch lines
 

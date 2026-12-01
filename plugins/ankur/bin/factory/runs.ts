@@ -7,6 +7,7 @@ import { flat, isObj, need, parseLabel, readJson, runDirOf, usage } from '../cor
 import type { Flags, Obj } from '../core.ts'
 import { repoOf, run as gitRun } from './cli.ts'
 import { transcriptsOf } from '../transcripts.ts'
+import { sessionsOf } from '../cost.ts'
 import { loadPlan } from './plan-file.ts'
 import { qcFails, qcK, unbannered } from '../../hooks/register.ts'
 import type { QcFile } from '../../hooks/register.ts'
@@ -282,4 +283,24 @@ export function cmdFindRun(f: Flags): Obj {
   }
   runs.sort((a, b) => at(b) - at(a) || (a.approvedAt < b.approvedAt ? 1 : a.approvedAt > b.approvedAt ? -1 : 0))
   return { runs }
+}
+
+// The runs of every session of the run in `dir` (sessionsOf), plus the runs next to `transcript`; a run is listed once, by id.
+export function runsOfSessions(dir: string, transcript: string, env: NodeJS.ProcessEnv = process.env): WfRun[] {
+  const out = new Map<string, WfRun>()
+  for (const r of runsNextTo(transcript)) out.set(r.id, r)
+  const { root } = transcriptsOf('-', env)
+  let projects: string[] = []
+  try {
+    projects = readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort()
+  } catch {
+    projects = []
+  }
+  for (const sid of sessionsOf(dir))
+    for (const proj of projects) {
+      const wf = `${root}/${proj}/${sid}/subagents/workflows`
+      if (!existsSync(wf)) continue
+      for (const r of runsOf(wf)) if (!out.has(r.id)) out.set(r.id, r)
+    }
+  return [...out.values()]
 }

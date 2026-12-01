@@ -2,7 +2,7 @@
 
 The factory floor shows an ankur run inside Claude Code: a band above the prompt, and a pane you open with `/floor`. Tests cover its logic. These steps cover what a test cannot: the real app on your machine. Run them on each system you use (Linux, macOS, Windows) and on each surface (the terminal, the desktop app, and the Claude app over remote control).
 
-The floor only reads. It never writes to a run folder or to your inbox, and it never sends anything to your session. An action in the Your move tab puts a line in your prompt box; only your own Enter sends it. Steps 1 to 8 change nothing. Steps 9 and 15 to 21 fill your prompt box. Steps 16 and 17 end with you pressing Enter, which decides a real inbox item: pick an item you mean to decide.
+The floor only reads. It never writes to a run folder or to your inbox, and it never sends anything to your session. An action in the Your move tab puts a line in your prompt box; only your own Enter sends it. Steps 1 to 8 and 22 to 27 change nothing. Steps 9 and 15 to 21 fill your prompt box. Steps 16 and 17 end with you pressing Enter, which decides a real inbox item: pick an item you mean to decide.
 
 A crew that changes the floor is also checked by the engine, not only by hand: `factory.ts floor-captures --dir <ankur dir> --slug <slug>` opens `/floor` on the run's own data in a fresh `claude` inside tmux at 80x24, 120x40 and 200x50, and writes the three captures and a record under `<ankur dir>/captures/<slug>/`. `land` and `finish` refuse a QC PASS for such a crew unless the record names its head, the three widths and the run dir, and the QC report lists each capture under `## Live captures read`. Capture needs tmux (Linux, macOS, WSL); the gate itself runs everywhere.
 
@@ -14,9 +14,9 @@ The floor starts only in sessions the engine marks interactive (a person at the 
    You should see: a band above the prompt with the goal, the stage timeline (for example `S0 ✓ S1 ▲`), how many crews are running or stuck, how many need you, and a **Floor** button. In a repository with no run there is no band and no error.
 
 2. Type `/floor` and press Enter.
-   You should see: the transcript says `Factory floor opened: run <path>`, naming the newest run of this repository, and the pane opens beside the chat.
+   You should see: the transcript says `Factory floor opened: run <path>`, naming the newest run of this repository, and the pane opens on the dashboard (see [The dashboard](#the-dashboard)).
 
-3. In the Crews tab, press **f: Show finished stages**, then press a crew. Press the same crew again.
+3. Press **c: Crews** to open the Crews tab, then press **f: Show finished stages**, then press a crew. Press the same crew again.
    You should see: every stage listed, finished ones marked ✓. The crew lists its members with their type, model, effort and state. Pressing it again folds it.
 
 4. Open the Decisions tab.
@@ -55,7 +55,7 @@ The floor starts only in sessions the engine marks interactive (a person at the 
 15. Start a session in a repository whose own run for that session has finished (or has no plan yet), and approve a plan for a second run in another session of the same repository.
     You should see: within 6 seconds the band shows `live run` and the second run's goal and counts, with `finished <date>` for your own run, and `/floor` says `your run finished <date>`. It never shows `all N merged` for the finished run. When no other run is live, the band reads `last run finished <date>`. A run that was last written over 24 hours ago is not followed, and `/floor <run dir>` stays on the run you typed.
     To see the pane inline above the prompt rather than docked, start Claude Code with `CLAUDE_CODE_NO_FLICKER=0`, the main-screen switch. Your `"tui": "fullscreen"` setting docks the pane beside the transcript, at about 45% of the terminal width.
-    The `floor-captures` command takes the three docked captures the land and finish gate needs, and three optional ones that the gate does not ask for: `inline-120.txt` and `inline-200.txt`, taken with `CLAUDE_CODE_NO_FLICKER=0` (the main screen) at 120 and 200 columns, and `session-120.txt`, a fresh session whose own ankur folder holds a finished run while a second folder holds a live run. In `session-120.txt` you should see the live run's goal on the band and in `/floor`, `finished <date>` in both, and no `all N merged` line.
+    The `floor-captures` command takes the three docked captures the land and finish gate needs, and three more that the gate does not ask for: `inline-120.txt` and `inline-200.txt`, taken with `CLAUDE_CODE_NO_FLICKER=0` (the main screen) at 120 and 200 columns, and `session-120.txt`, taken from a fresh session whose own ankur folder holds a finished run while a second folder holds a live run. Each capture of every layout must show the close mark `✕`; one that does not is skipped, left out of `record.json` and the files, named under `skipped`, and makes the command report not ok. In `session-120.txt` you should see the live run's goal on the band and in `/floor`, `finished <date>` in both, and no `all N merged` line.
 
 ## Actions in Your move
 
@@ -91,4 +91,59 @@ These steps cover what a test cannot: the real prompt box on each system and sur
 21. Start Claude Code with remote control on, open that session in the Claude app, and repeat steps 15 and 16 from the app.
     You should see: TODO, live: nobody has yet checked how the fill behaves over remote control. Write down whether the line lands in the app's prompt box, the terminal's, both or neither, and confirm that nothing is sent before an Enter.
 
-The hotkeys (`c y d a g f j k`) work once the pane has focus: click it first.
+## The dashboard
+
+`/floor` opens the pane on the dashboard: a framed header, five numbered sections and a footer. It answers at a glance whether the run needs you, which stage it is in, what is stuck and what it has cost.
+
+- **Header.** A round frame holds the goal (bold, at most two lines, cut at a word), then the stage, the time since the plan was approved and the cost with its time, for example `Stage 1 of 3  2h 14m in  $48.20 as of 16:16`, then the counts (`7 of 17 merged  3 running  ▲ 1 stuck`). When a later read of the run fails, the numbers stay as of the last good read and a line under the frame, in the warning colour, names the failed read and that time. When an inbox item or a stuck crew waits on you, the counts line ends in a bold `◆ WAITING ON YOU`. A finished run reads `✓ finished <date>` in place of the counts.
+- **`01 // STAGES`.** One line per stage: its glyph, `S<n>`, a bar of merged `█`, running `▓` and planned `░` crews, and `merged/total`.
+- **`02 // CREWS`.** Stuck crews first, then running, planned and merged. Each crew shows its state, agents, QC rounds, check runs, cost and what it is doing now; a running crew adds `spawned 2  working 2  reported 0` under it. A pane wide enough for the table's columns and a 24-cell "now" column draws a table; a narrower one draws a compact block per crew.
+- **`03 // SPEND`.** A bar per model family with its tokens and dollars, the crews by cost, `unattributed` (spend no crew owns) and the `Total`. A model, crew or role with no price reads `not priced`, never `$0`, and the total then reads `$X + not priced`. With no usable `cost-summary.json` the section says `Spend not recorded yet. The cost meter writes it once an agent reports.`
+- **`04 // YOUR MOVE`.** Stuck crews and open inbox items, newest first.
+- **`05 // LATEST DECISIONS`.** The run's decisions, newest first.
+- **Footer.** The run dir, wrapped, never cut, then **a: ADRs** and **g: Design**.
+
+Each section head ends in a Button whose key is the section's number: `1`, `2` and `3` open the Crews tab (`1` with the finished stages unfolded, `3` with the costliest crew expanded to its spend by role), `4` opens Your move and `5` opens Decisions. In a drill-down tab, **0: Dashboard** is the first entry of the tab row and returns to the dashboard; the letter keys `c y d a g` stay as they were.
+
+The engine rewrites `cost-summary.json` only when a crew starts, when someone runs `factory cost` and when a crew merges, so the cost can be older than the crews' events. The header says how old it is (`as of HH:MM`), and adds `(older than the crews' events)` in the warning colour when the summary is more than 30 minutes older than the newest crew event.
+
+A crew reads the same agents, QC rounds and check runs on the dashboard and in the Crews tab, and the `spawned` count of a running crew is the agents counted there (not the project manager).
+
+### The layout is fluid
+
+The dashboard has one fluid layout with no fixed breakpoints. It reads the pane's own body width and height, never the terminal's, and shows the same content at every width: what shows depends on the pane's rows alone. A narrower pane wraps lines, shortens bars (between 8 and 40 cells), draws compact crew blocks in place of the table and stacks `04 // YOUR MOVE` above `05 // LATEST DECISIONS`; once the pane is at least 107 body columns wide, two sections of 52 columns and a 3-cell gap, 04 sits beside 05.
+
+The header, the five heads and the footer are placed first. Each section with items then gets at least its first items: a stage line or two, a crew block, every model with `unattributed` and the total, an item, a decision. The rows left over go to the sections in the order 02, 04, 03, 01, 05. A section that cannot show every item ends in one whole line naming the rest and the key that lists them, such as `+16 more crews  2: Crews`; in 03 the line is a roll-up with the tokens and dollars of the crews left out (`+12 crews  41,298,163 tok  $49.28`), so the lines shown add up to the total. The tab a line names lists everything and scrolls. A section never gets so few rows that it shows only its more-line: when the pane is too short to give every section its first items, the dashboard draws a short form instead. The short form is one line per head with a word or two beside it, such as `02 // CREWS  ▲ 1 stuck: green-crash  3 running` and `03 // SPEND  $56.76 + not priced as of 11:16`, then the footer's keys; it keeps the frame above the heads when the rows hold it, else the goal in one line (with `your run finished <date>` beside it for a followed run when it fits).
+
+### What each terminal width shows
+
+Your `"tui": "fullscreen"` setting docks the pane beside the transcript at up to 45% of the terminal width, from 110 terminal columns. The main screen, which you turn on by starting Claude Code with the environment variable `CLAUDE_CODE_NO_FLICKER` set to `0`, puts the pane inline above the prompt at nearly the full terminal width.
+
+- Docked at 80 columns (80x24), the terminal is narrower than the 110 columns the dock needs, so the pane sits inline above the prompt with 6 body rows, and the dashboard draws its short form, with the goal sharing the footer's line.
+- On the main screen at 80 columns (80x24), the inline pane has 7 body rows, so the goal gets its own line above the heads.
+- Docked at 120 columns (120x40), the pane is about 53 body columns wide with 34 body rows: one column, the header's stage and cost on separate lines and 04 above 05. With the c72 fixture those rows hold the first items of every section, so the dashboard draws its full form: 01 to 05 with their bars, a crew block, the spend lines and `+N more` lines for what is left. 01 lists the stage the run is in first.
+- On the main screen at 120 columns (120x40), the pane is about 116 body columns wide, but the inline pane has only about 14 body rows, too few for the first items of every section with the c72 fixture. The dashboard draws its short form under the frame, with no 04 or 05 content; 04 sits beside 05 only in the full form. The heads then carry only new facts (the stuck crew, the running count, the decisions recorded) and the stale or failed-read warnings, because the frame already says the stage, the time, the cost and what waits on you.
+- Docked at 200 columns (200x50), the pane is about 89 body columns wide: one column of sections, full 40-cell stage bars, the crew table (a running crew's `spawned` line indented under it), every model, the roll-up of the crews left out and the total in 03, and 04 above 05.
+- On the main screen at 200 columns (200x50), the pane is about 196 body columns wide: the crew table with a wide "now" column, bars capped at 40 cells, and 04 beside 05.
+
+The widths and heights above come from captures of the c72 test fixture (17 crews) in Claude Code 2.1.333; another version or a terminal with other margins can differ by a few columns.
+
+22. Open Claude Code in a terminal about 120 columns wide, in a repository with an ankur run, and type `/floor`.
+    You should see: the header frame first in the pane, then `01 // STAGES`, `02 // CREWS`, `03 // SPEND`, `04 // YOUR MOVE` and `05 // LATEST DECISIONS`, each followed by a `─` rule and its key Button (`1: Crews` to `5: Decisions`), then the run dir and **a: ADRs** and **g: Design**. No line ends in `…` at the pane's edge, and there is no tab row.
+
+23. Press `2`, then `0`. Press `3`, then `0`. Press `4`, then `0`.
+    You should see: `2` opens the Crews tab, whose tab row starts with **0: Dashboard**; `0` brings back the dashboard. `3` opens the Crews tab with the costliest crew expanded to one line per role (`<role>  <n> spawns  <tokens> tok  <usd>`) (scroll the tab if the crew is out of view). The tab ends with an `Outside crews` group that holds `unattributed`. `4` opens Your move.
+
+24. Widen the terminal to about 200 columns, then narrow it back to about 120, watching `02 // CREWS` and `03 // SPEND`.
+    You should see: at 200 columns a crew table and full-length bars, at 120 compact crew blocks and shorter bars. For the same terminal height the same crews, spend lines and decisions show at both widths; only their arrangement changes.
+
+25. Quit Claude Code, then start it on the main screen at about 200 columns: in bash or zsh run `CLAUDE_CODE_NO_FLICKER=0 claude`; on Windows, in PowerShell, run `$env:CLAUDE_CODE_NO_FLICKER = '0'` and then `claude`. Type `/floor`.
+    You should see: the pane inline above the prompt, nearly as wide as the terminal, with `04 // YOUR MOVE` beside `05 // LATEST DECISIONS`. On macOS, repeat this step in Terminal or iTerm2 and see the same.
+
+26. Make the terminal 80 columns by 24 rows and type `/floor`.
+    You should see: all five section heads and **a: ADRs** and **g: Design** inside the 24 rows, each head with a word or two beside it (the stuck crew named on `02`, the cost's time on `03`), and the band above the prompt still on one line with no `…`.
+
+27. Leave the pane open on a run where nothing happens for 30 seconds.
+    You should see: nothing moves. There is no spinner and no ticking clock; the elapsed time changes only when the run's files change.
+
+The hotkeys (`0 1 2 3 4 5 c y d a g f j k`) work once the pane has focus: click it first.

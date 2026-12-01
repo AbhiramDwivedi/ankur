@@ -4,9 +4,9 @@
 import { createReducer, type Plan, type PlanCrew, type Reducer, type Crew } from './reduce.ts'
 import { engineCloseCounts, runFinished } from '../../bin/run-end.ts'
 import { renderMermaidAscii, type AsciiRenderOptions } from './vendor/zombie-mermaid.js'
-import { agentLabel, agentRole, agentWords, cutAtWord, isAgentId, TEXT, withoutGoalId } from './text.ts'
-import { GLYPH, WIDTH } from './style.ts'
-import type { AdrView, CrewView, DecisionView, DiagramView, FloorView, NeedView } from './types.ts'
+import { agentLabel, agentRole, agentWords, isAgentId, TEXT, withoutGoalId } from './text.ts'
+import { GLYPH } from './style.ts'
+import type { AdrView, CostSummary, CrewView, DecisionView, DiagramView, FloorView, NeedView } from './types.ts'
 
 // The slice of $.fs the loader uses; the hook hands it `$.fs`.
 export interface Fs {
@@ -24,8 +24,8 @@ const INBOX_TAIL = 2 * 1024 * 1024
 
 // loadedAt stays 0 until something has read: a read that found no run, or failed, passes the time it read at.
 export const emptyView = (error: string | null = null, now = 0): FloorView => ({
-  source: 'none', dir: null, goal: null, loadedAt: now, eventLines: 0, finishedAt: null, own: null, pinned: false,
-  crews: [], needs: [], decisions: [], adrs: [], diagrams: [], error,
+  source: 'none', dir: null, goal: null, loadedAt: now, eventLines: 0, finishedAt: null, approvedAt: null, own: null, pinned: false,
+  crews: [], needs: [], decisions: [], adrs: [], diagrams: [], cost: null, newestEventAt: null, error,
 })
 
 const text = async (fs: Fs, path: string, options?: { offset?: number; length?: number }): Promise<string> => {
@@ -106,7 +106,7 @@ const num = (v: unknown): number | null => {
 const s = (v: unknown): string | null => (typeof v === 'string' ? v : null)
 
 // The run's short title: the newest plan.goals entry whose first line is `# Goal <id>: <text>`, else plan.goal; cut at the first
-// ` (` or `;`, a leading `ankur ` dropped, capped at a word boundary.
+// ` (` or `;`, a leading `ankur ` dropped; whole, each view cuts to its own room.
 export function shortTitle(plan: Pick<Plan, 'goal' | 'goals'>): string | null {
   let text: string | null = null
   for (const g of [...plan.goals].reverse()) {
@@ -122,7 +122,7 @@ const goalHeading = (goal: string): string | null => /^# Goal [^:\n]+: *(.+)$/m.
 
 const shortened = (text: string): string | null => {
   const cut = text.split(/ \(|;/)[0]!.replace(/^ankur\s+/i, '').trim()
-  return cut === '' ? null : cutAtWord(cut, WIDTH.TITLE_LOAD_MAX)
+  return cut === '' ? null : cut
 }
 
 // A crew's goal for the detail: when it equals a plan.goals id, that goal's short title; any other goal as it is.
@@ -568,6 +568,22 @@ function verdictOf(summary: string): 'PASS' | 'FAIL' | null {
   return null
 }
 
+const count = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0
+const usdOk = (v: unknown): v is number | null => v === null || (typeof v === 'number' && Number.isFinite(v) && v >= 0)
+const amountOk = (v: any): boolean => v !== null && typeof v === 'object' && count(v.tokens) && usdOk(v.usd)
+const listOf = (v: unknown, ok: (x: any) => boolean): boolean => Array.isArray(v) && v.every(x => x !== null && typeof x === 'object' && ok(x))
+
+// The summary a parsed file holds when it matches docs/cost-summary.schema.json version 1, else null. Checked whole: a
+// partly valid file would draw numbers that do not add up.
+export function costSummaryOf(raw: any): CostSummary | null {
+  const ok = raw !== null && typeof raw === 'object' && raw.v === 1 && typeof raw.at === 'string' && !Number.isNaN(Date.parse(raw.at))
+    && (raw.since === null || typeof raw.since === 'string') && amountOk(raw.run)
+    && listOf(raw.models, m => typeof m.model === 'string' && amountOk(m))
+    && listOf(raw.crews, c => typeof c.crew === 'string' && amountOk(c)
+      && listOf(c.roles, x => typeof x.role === 'string' && count(x.spawns) && amountOk(x)))
+  return ok ? (raw as CostSummary) : null
+}
+
 interface RunState {
   dir: string
   repo: string
@@ -586,6 +602,8 @@ interface RunState {
   adrs: AdrView[] | null // every ADR file in the ADR folder; the poll lists only those a plan crew owns
   adrDir: string // the ADR folder's repo path, no trailing slash
   diagrams: DiagramView[] | null
+  costSig: string | null
+  cost: CostSummary | null
 }
 
 export function createLoader() {
@@ -596,7 +614,7 @@ export function createLoader() {
     st = {
       dir, repo: parent(parent(parent(dir))), reducer: createReducer(), events: newLog('events'), messages: newLog('messages'), verdicts: new Map(),
       planSig: null, plan: null, rawPlan: null, inboxKey: null, decisionsSig: null, decisions: [], inboxSig: null, needs: [],
-      adrs: null, adrDir: '', diagrams: null,
+      adrs: null, adrDir: '', diagrams: null, costSig: null, cost: null,
     }
     return st
   }
@@ -721,6 +739,22 @@ export function createLoader() {
     }
   }
 
+  // cost-summary.json, stat-gated like the other files. It is rewritten only at a crew start, `factory cost` or a merge, so
+  // what it holds can be older than the events; the view carries `at` and the newest event for the reader to compare.
+  // A file that is missing, not JSON or not the pinned shape reads as null: not recorded.
+  async function readCost(fs: Fs, r: RunState): Promise<void> {
+    const file = `${r.dir}/cost-summary.json`
+    const sig = await sigOf(fs, file)
+    if (sig === r.costSig) return
+    r.costSig = sig
+    if (sig === null) { r.cost = null; return }
+    try {
+      r.cost = costSummaryOf(JSON.parse(await text(fs, file)))
+    } catch {
+      r.cost = null // mid-write or not JSON: not recorded until the next write
+    }
+  }
+
   async function readDecisions(fs: Fs, r: RunState): Promise<void> {
     const file = `${r.dir}/decisions.md`
     const sig = await sigOf(fs, file)
@@ -832,6 +866,7 @@ export function createLoader() {
       await readDecisions(fs, r)
       await readInbox(fs, r)
       await readDocs(fs, r)
+      await readCost(fs, r)
       const run = r.reducer.build(r.plan, () => null)
       // a finished run is over: it has no stuck crew and keeps the inbox items still open; its end is when its events file was last written
       let finishedAt: string | null = null
@@ -840,10 +875,10 @@ export function createLoader() {
       }
       const done = finishedAt !== null
       return {
-        source: 'run', dir, goal: r.plan === null ? null : shortTitle(r.plan), loadedAt: now, eventLines: r.events.lines, finishedAt, own: null, pinned: false,
+        source: 'run', dir, goal: r.plan === null ? null : shortTitle(r.plan), loadedAt: now, eventLines: r.events.lines, finishedAt, approvedAt: r.plan?.approvedAt ?? null, own: null, pinned: false,
         crews: run.crews.map(c => { const v = crewView(c, r.verdicts.get(c.slug) ?? null, r.plan?.goals ?? []); return done ? { ...v, stuck: null } : v }),
         needs: r.needs, decisions: r.decisions,
-        adrs: ownedAdrs(r.adrs ?? [], r.adrDir, r.plan?.crews.flatMap(c => c.owns) ?? []), diagrams: r.diagrams ?? [], error: null,
+        adrs: ownedAdrs(r.adrs ?? [], r.adrDir, r.plan?.crews.flatMap(c => c.owns) ?? []), diagrams: r.diagrams ?? [], cost: r.cost, newestEventAt: run.newestEventAt, error: null,
       }
     },
   }
@@ -862,10 +897,10 @@ export async function fixtureView(fs: Fs, file: string, now: number): Promise<Fl
     return { run: String(d.run ?? ''), time, text: cleanDecision(what.trim()), why: cleanDecision(why.trim()) }
   })
   return {
-    source: 'fixture', dir: file, goal: typeof run.goal === 'string' ? shortTitle({ goal: run.goal, goals: [] }) : null, loadedAt: now, eventLines: 0, finishedAt, own: null, pinned: true,
+    source: 'fixture', dir: file, goal: typeof run.goal === 'string' ? shortTitle({ goal: run.goal, goals: [] }) : null, loadedAt: now, eventLines: 0, finishedAt, approvedAt: typeof run.approvedAt === 'string' ? run.approvedAt : null, own: null, pinned: true,
     crews: (run.crews ?? []).map((c: Crew) => crewView({ ...c, projectManager: c.projectManager ?? null, members: c.members ?? [] })),
     needs, decisions, adrs: snap.adrs ?? [],
     diagrams: typeof snap.design?.architecture === 'string' ? diagramsOf(snap.design.architecture) : [],
-    error: null,
+    cost: null, newestEventAt: null, error: null,
   }
 }

@@ -53,6 +53,35 @@ const endOf = (wfRun: WfRun, label: string | undefined): string | undefined => {
   return best
 }
 
+// The title events of one agent label (admit --persona and --high write them).
+const titleEventsOf = (events: Obj[], label: string): Obj[] => events.filter((e) => e.event === 'title' && e.agent === label)
+
+// Record step, spawn ledger: one `spawn` event per member agent (a label that parses to a running crew and a known role) of every
+// run in `runs`, whether or not the agent returned a result. An interrupted or restarted member has tokens, so it needs its
+// spawn event too; the cost summary attributes the usage rows to a crew and role through these events. Keyed by agentId and run
+// (`by`), so a second finish adds nothing.
+export function recordSpawns(dir: string, runs: WfRun[], crewSlugs: Set<string>, roles: Obj): void {
+  const events = existsSync(`${dir}/events.jsonl`) ? jsonLines(`${dir}/events.jsonl`) : []
+  for (const wfRun of runs) {
+    const by = `workflow:${wfRun.id}`
+    for (const a of wfRun.agents) {
+      const parsed = parseLabel(a.label)
+      if (parsed === undefined || !crewSlugs.has(parsed.slug) || !isObj(roles[parsed.role])) continue
+      if (events.some((e) => e.event === 'spawn' && e.agentId === a.agentId && e.by === by)) continue
+      const facts = transcriptFacts(a.transcript)
+      const dflt = roleDefaults(roles, parsed.role)
+      const titled = titleEventsOf(events, a.label)
+      const persona = ((): string | null => {
+        for (let i = titled.length - 1; i >= 0; i--) if (typeof titled[i]?.persona === 'string') return titled[i]?.persona
+        return null
+      })()
+      const agentType = typeof a.meta?.agentType === 'string' ? a.meta.agentType : undefined
+      appendEvent(dir, { event: 'spawn', crew: parsed.slug, agent: a.label, agentId: a.agentId, type: agentType ?? 'general-purpose', model: facts.model ?? dflt.model, effort: facts.effort ?? dflt.effort, persona, by, ...stamp(facts.firstTs) })
+      events.push({ event: 'spawn', agentId: a.agentId, by })
+    }
+  }
+}
+
 // Record step: files each crew agent's result under reports/, appends spawn and report lines (once), and audits every agent of the run.
 export function recordRun(dir: string, wfRun: WfRun, crewSlugs: Set<string>, roles: Obj, passed?: Audit[]): Audit[] {
   const audits: Audit[] = []
@@ -70,11 +99,7 @@ export function recordRun(dir: string, wfRun: WfRun, crewSlugs: Set<string>, rol
     if (facts.effort === 'max') bad('effort max')
     // admit --persona and --high put the persona and the wish for effort high on the label's title event. A member
     // that stage.js meant to run at high (a persona, a task effort or a ## Members line) is not an audit finding at high.
-    const titled = events.filter((e) => e.event === 'title' && e.agent === a.label)
-    const personaName = ((): string | null => {
-      for (let i = titled.length - 1; i >= 0; i--) if (typeof titled[i]?.persona === 'string') return titled[i]?.persona
-      return null
-    })()
+    const titled = titleEventsOf(events, a.label)
     const personaHigh = facts.effort === 'high' && titled.some((e) => e.high === true)
     if ((facts.effort === 'high' || facts.effort === 'xhigh') && parsed !== undefined && !personaHigh) bad(`effort ${facts.effort} on role ${parsed.role}`)
     if (parsed !== undefined) {
@@ -112,11 +137,6 @@ export function recordRun(dir: string, wfRun: WfRun, crewSlugs: Set<string>, rol
       if (!existsSync(file)) writeFileSync(file, text)
       const when = facts.lastTs === undefined ? NaN : Date.parse(facts.lastTs)
       if (Number.isFinite(when)) utimesSync(file, when / 1000, when / 1000)
-    }
-    const by = `workflow:${wfRun.id}`
-    if (!events.some((e) => e.event === 'spawn' && e.agentId === a.agentId && e.by === by)) {
-      const dflt = roleDefaults(roles, parsed.role)
-      appendEvent(dir, { event: 'spawn', crew: slug, agent: a.label, agentId: a.agentId, type: agentType ?? 'general-purpose', model: facts.model ?? dflt.model, effort: facts.effort ?? dflt.effort, persona: personaName, by, ...stamp(facts.firstTs) })
     }
     const marker = markerOf(text)
     if (!events.some((e) => e.event === 'report' && e.crew === slug && e.agent === a.label && (e.marker ?? null) === marker)) {

@@ -6,12 +6,12 @@ import { atom, read, update } from 'claude-code'
 import type { On } from 'claude-code'
 
 import type { FloorView, Tab } from './types.ts'
-import type { FillView } from '../../types/index.d.ts'
+import type { FillView, ReadLate } from '../../types/index.d.ts'
 import { CHECK_MS, crewFill, inspected, openFill, readItem, refusedBy, stuckActions, type Verb } from './actions.ts'
 import { createDiscovery, createLoader, emptyView, fixtureView, slash, type Fs } from './load.ts'
 import { band, glance, pane } from './view.tsx'
 import { bandColumns } from './view/band.tsx'
-import { PREVIEW_KEY, scrollStep } from './style.ts'
+import { PREVIEW_KEY, crewKey, scrollStep } from './style.ts'
 import { TEXT } from './text.ts'
 
 const PANE = 'ankur-floor'
@@ -19,11 +19,12 @@ const PANE = 'ankur-floor'
 export const BAND_FLOOR_KEY = 'floor'
 const TITLE = 'Factory floor'
 const POLL_MS = 5000
-// the wait that puts the preview's scroll after the draw that holds it
-const REVEAL_MS = 30
+// The dock takes the widest width the engine allows (it clamps), and the inline block is tall: the dashboard shares its rows.
+const OPEN_COLUMNS = 400
+const OPEN_ROWS = 60
 
-const view = atom({ plugin: 'ankur', key: 'view' } as const, emptyView(), { shape: 'view-3' })
-const tab = atom({ plugin: 'ankur', key: 'tab' } as const, 'crews' as Tab, { shape: 'tab-1' })
+const view = atom({ plugin: 'ankur', key: 'view' } as const, emptyView(), { shape: 'view-4' })
+const tab = atom({ plugin: 'ankur', key: 'tab' } as const, 'dashboard' as Tab, { shape: 'tab-2' })
 const expanded = atom({ plugin: 'ankur', key: 'expanded' } as const, null as string | null, { shape: 'exp-1' })
 const showDone = atom({ plugin: 'ankur', key: 'showDone' } as const, false, { shape: 'done-1' })
 const diagram = atom({ plugin: 'ankur', key: 'diagram' } as const, 0, { shape: 'diag-1' })
@@ -35,6 +36,9 @@ const selected = atom({ plugin: 'ankur', key: 'selected' } as const, null as str
 const preview = atom({ plugin: 'ankur', key: 'preview' } as const, null as string | null, { shape: 'prev-1' })
 // where the check of that preview stands: the line, its item, its code and the state the pane draws
 const fill = atom({ plugin: 'ankur', key: 'fill' } as const, null as FillView | null, { shape: 'fill-1' })
+
+// a read that failed after a good one: the pane keeps the last good numbers and names the failed read
+const readLate = atom({ plugin: 'ankur', key: 'readLate' } as const, null as ReadLate | null, { shape: 'late-1' })
 
 // the slice of $.fs the floor reads with, built where a hook calls it (a const bound to a function, so the engine's scan follows `$` into it)
 // The session's id, or undefined when the engine gives none: the floor then shows the newest run.
@@ -63,7 +67,7 @@ async function takePane($: any): Promise<{ isPlaced: boolean }> {
   } catch {
     // a host with no pane list or close (the test kit) opens the pane as before, and the keys stay where they were
   }
-  return $.ui.open({ id: PANE, title: TITLE, focus: true })
+  return $.ui.open({ id: PANE, title: TITLE, focus: true, columns: OPEN_COLUMNS, rows: OPEN_ROWS })
 }
 
 // Moves the focus ring onto the tab that just became active: autoFocus acts only when the pane first takes the keys, so a later
@@ -76,16 +80,70 @@ async function focusTab($: any, id: string): Promise<void> {
   }
 }
 
-// Scrolls the open preview into the pane's visible rows. The engine answers a refusal as a resolved `{ deny }`, not a
-// throw, so the result is read and a deny is logged along with a throw.
-async function revealPreview($: any): Promise<void> {
+// What the engine answers for a scroll aimed at a key its last draw does not hold.
+const NOT_DRAWN = /not drawn|no element/
+
+// True when the tree holds an element under that key: the draw that returns it is the draw the engine can scroll to.
+function holdsKey(node: any, key: string): boolean {
+  if (node === null || typeof node !== 'object') return false
+  if (Array.isArray(node)) return node.some(n => holdsKey(n, key))
+  return node.props?.key === key || holdsKey(node.children, key)
+}
+
+// Asks the engine to scroll `to` into the pane's rows. Resolves true once the ask is settled (accepted, which is not logged; refused for any
+// other reason, or thrown: those two are logged), and false when the engine says the key is not drawn yet: the reveal is then still owed.
+async function scrollTo($: any, to: { key: string }, block: 'start' | 'nearest', what: string): Promise<boolean> {
   try {
-    const res = await $.ui.scroll({ in: PANE, to: { key: PREVIEW_KEY }, block: 'nearest' })
-    if (res?.deny) $.ui.log(`floor: the preview was not scrolled into view: ${res.deny}`)
+    const res = await $.ui.scroll({ in: PANE, to, block })
+    if (res?.deny && NOT_DRAWN.test(String(res.deny))) return false
+    if (res?.deny) $.ui.log(`floor: the ${what} was not scrolled into view: ${res.deny}`)
   } catch (err) {
-    $.ui.log(`floor: could not scroll the preview into view: ${err}`)
+    $.ui.log(`floor: could not scroll the ${what} into view: ${err}`)
+  }
+  return true
+}
+
+// Where one reveal stands: the target the engine has settled, the target whose key a draw has held, and the one being asked.
+interface Reveal { settled: string | null; drawn: string | null; asking: string | null }
+const newReveal = (): Reveal => ({ settled: null, drawn: null, asking: null })
+
+async function redraw($: any): Promise<void> {
+  try {
+    await $.ui.invalidate('ui.render')
+  } catch (err) {
+    $.ui.log(`floor: could not ask for a redraw: ${err}`)
   }
 }
+
+// One step of a reveal, taken by the render hook with the tree it just built. A reveal is owed until the engine accepts it:
+// the tree that first holds the key is only returned (the engine draws it next, and a scroll asked now would be denied as not
+// drawn), so the pane is drawn again; the render after that knows a draw held the key, and asks. A deny that says the key is
+// not drawn leaves the reveal owed and asks for another draw. No timer guesses when the engine has drawn.
+function revealStep($: any, r: Reveal, target: string | null, holds: boolean, ask: () => Promise<boolean>): void {
+  if (target === null) {
+    r.settled = null
+    r.drawn = null
+    return
+  }
+  if (r.settled === target || !holds) return
+  if (r.drawn !== target) {
+    r.drawn = target
+    void redraw($)
+    return
+  }
+  if (r.asking === target) return
+  r.asking = target
+  void ask()
+    .then(done => (done ? void (r.settled = target) : redraw($)))
+    .finally(() => (r.asking = null))
+}
+
+// Scrolls the open preview into the pane's visible rows.
+const revealPreview = ($: any): Promise<boolean> => scrollTo($, { key: PREVIEW_KEY }, 'nearest', 'preview')
+
+// Scrolls an expanded crew's row to the top of the pane's rows, so the detail under it (its spend by role) shows whatever
+// rows lie above it.
+const revealCrew = ($: any, slug: string): Promise<boolean> => scrollTo($, { key: crewKey(slug) }, 'start', 'crew')
 
 // The check in flight, by number: opening, closing or timing out a preview takes a new number, so a check that answers
 // late fills nothing and changes nothing.
@@ -160,15 +218,22 @@ export function setupFloor(on: On): void {
   let session: string | undefined
   let busy = false
   let lastJson = ''
+  // the last read that worked (a run, not "no run"): its target, when, and the failure that follows it, if any
+  let good: { path: string; at: number } | null = null
+  let late: ReadLate | null = null
+  let lateJson = 'null'
   let cwd = '.'
-  // the preview line whose reveal is already scheduled
-  let revealed: string | null = null
+  // the reveals of the open preview and of the expanded crew
+  const previewReveal = newReveal()
+  const crewReveal = newReveal()
   // One poll: what changed in the target, folded into a view; null when nothing did (no redraw).
   // It takes an fs adapter and the time, never `$`: each hook builds the adapter where it calls.
   const refresh = async (fs: Fs, now: number): Promise<FloorView | null> => {
     if (busy) return null
     busy = true
     let next: FloorView
+    // the failure of this read, as a line, when it failed after a read of the same run worked
+    let failure: string | null = null
     try {
       if (target === null || !target.pinned) {
         const got = await discovery.pick(fs, cwd, session, now)
@@ -179,16 +244,31 @@ export function setupFloor(on: On): void {
       next = target === null ? emptyView(null, now) : target.kind === 'fixture'
         ? await fixtureView(fs, target.path, now)
         : { ...(await loader.poll(fs, target.path, now)), own, pinned: target.pinned }
+      // a run dir that went away reads as a view with an error, not as a throw
+      if (next.source === 'none' && next.error !== null && good !== null && good.path === target?.path) failure = next.error
+      else if (next.source !== 'none' && next.error === null) good = { path: target!.path, at: now }
     } catch (err) {
       next = emptyView(TEXT.readFailed(target!.path, String((err as Error)?.message ?? err)), now)
+      if (good !== null && good.path === target?.path) failure = next.error
     } finally {
       busy = false
     }
+    // a failure after a good read keeps the view and says which read failed and when the last good one was
+    late = failure === null ? null : { message: failure, goodAt: good!.at }
+    if (failure !== null) return null
     const { loadedAt, ...rest } = next
     const json = JSON.stringify(rest)
     if (json === lastJson) return null
     lastJson = json
     return next
+  }
+
+  // Whether the late-read note differs from the one last put on its atom (a hook then puts it, with its own `$`).
+  const lateChanged = (): boolean => {
+    const json = JSON.stringify(late)
+    if (json === lateJson) return false
+    lateJson = json
+    return true
   }
 
   // the matcher is for the engine's scan, which refuses a second matcher-less session.start in one module; the floor draws
@@ -212,9 +292,11 @@ export function setupFloor(on: On): void {
       }
       const first = await refresh(fs, await $.clock.now())
       if (first !== null) await update($, view, () => first)
+      if (lateChanged()) await update($, readLate, () => late)
       $.clock.every(POLL_MS, async () => {
         const got = await refresh(fs, await $.clock.now())
         if (got !== null) await update($, view, () => got)
+        if (lateChanged()) await update($, readLate, () => late)
       })
     } catch {
       // nothing to draw; the gate hooks already started
@@ -231,6 +313,7 @@ export function setupFloor(on: On): void {
     lastJson = ''
     const got = await refresh(fs, await $.clock.now())
     if (got !== null) await update($, view, () => got)
+    if (lateChanged()) await update($, readLate, () => late)
     const { isPlaced } = await takePane($)
     const v = await read($, view)
     if (v.source === 'none' && v.error !== null && target !== null) return { text: TEXT.commandUnreadable(v.error) }
@@ -258,14 +341,9 @@ export function setupFloor(on: On): void {
     const v = await read($, view)
     if (e.props.placement === 'widget') return glance(el, v)
     const columns = e.props.bodyColumns ?? 80
-    // the scroll is asked only for a preview this draw holds, and after the draw: the engine knows the key once the tree is drawn
     const line = await read($, preview)
-    if (line === null) revealed = null
-    else if (revealed !== line) {
-      revealed = line
-      $.clock.after(REVEAL_MS, () => void revealPreview($))
-    }
-    return pane(
+    const open = await read($, expanded)
+    const tree = pane(
       el,
       {
         view: v,
@@ -277,8 +355,10 @@ export function setupFloor(on: On): void {
         selected: await read($, selected),
         preview: await read($, preview),
         fill: await read($, fill),
+        late: await read($, readLate),
         isFocused: e.props.isFocused,
         columns,
+        ...(e.props.scroll?.bodyRows === undefined ? {} : { rows: e.props.scroll.bodyRows }),
         scrollStep: scrollStep(columns),
       },
       {
@@ -294,6 +374,9 @@ export function setupFloor(on: On): void {
         onAct: line => void act($, line),
       },
     )
+    revealStep($, previewReveal, line, holdsKey(tree, PREVIEW_KEY), () => revealPreview($))
+    revealStep($, crewReveal, open, open !== null && holdsKey(tree, crewKey(open)), () => revealCrew($, open as string))
+    return tree
   })
 }
 

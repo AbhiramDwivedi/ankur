@@ -7,7 +7,7 @@ import type { Flags, Obj } from '../core.ts'
 import { StoreBusy } from '../lock.ts'
 import { admits, minFreeMB, sample } from '../../resources/index.ts'
 import { blockingFor, escalate } from '../inbox.ts'
-import { budgetVerdict } from '../cost.ts'
+import { budgetVerdict, refreshSummary } from '../cost.ts'
 import { eventsOf } from './runs.ts'
 import { dirOf, intOr, parseFlags, repoOf } from './cli.ts'
 import { appendEvent } from './log.ts'
@@ -26,7 +26,7 @@ function effectiveParallelism(dir: string, cap: number): number {
   return cap
 }
 
-type Admission = { admitted: boolean; parallelism: number; running: number; freeMB: number | null; minFreeMB: number; memPressure?: number; swapUsedPct?: number; why?: string; budget?: true; awaiting?: true; scope?: string; spentUsd?: number | null; limitUsd?: number; escalateError?: string }
+type Admission = { admitted: boolean; parallelism: number; running: number; freeMB: number | null; minFreeMB: number; memPressure?: number; swapUsedPct?: number; why?: string; budget?: true; awaiting?: true; scope?: string; spentUsd?: number | null; limitUsd?: number; escalateError?: string; summaryError?: string }
 const MAX_MEM_PRESSURE = 10
 const MAX_SWAP_USED_PCT = 70
 // contract-025 section 3: blocking inbox items first, then (only when ankur.json sets a budget) the budget verdict; a hold here never waits.
@@ -81,7 +81,9 @@ export function admission(dir: string, repo: string, plan: Obj, crew: Obj, comma
   if (memPressure !== undefined && memPressure > MAX_MEM_PRESSURE) return { admitted: false, ...base, why: `memory pressure ${memPressure}% (PSI some avg10) is above ${MAX_MEM_PRESSURE}%` }
   if (swapUsedPct !== undefined && swapUsedPct > MAX_SWAP_USED_PCT) return { admitted: false, ...base, why: `swap use ${swapUsedPct}% is above ${MAX_SWAP_USED_PCT}%` }
   if (crew.status === 'planned' && running >= parallelism) return { admitted: false, ...base, why: `${running} crew(s) running already fill the parallelism ${parallelism}` }
-  return { admitted: true, ...base }
+  // only a crew start rewrites cost-summary.json, even with no budget; an admit of a running crew admits without the sweep.
+  // A busy usage lock (1 s) skips the sweep, never the start
+  return { admitted: true, ...base, ...(crew.status === 'planned' ? refreshSummary(dir, repo) : {}) }
 }
 
 export function cmdAdmit(f: Flags): Obj {

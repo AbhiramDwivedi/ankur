@@ -13,7 +13,7 @@ import { closeIfRunEnded } from '../inbox.ts'
 import { crewCost } from '../cost.ts'
 import { ledgerAppend } from '../ledger.ts'
 import { goalOf } from '../../hooks/intake.ts'
-import { logFallbacks, logPassed, recordEscalations, recordRun, sessionAudit } from './audit.ts'
+import { logFallbacks, logPassed, recordEscalations, recordRun, recordSpawns, sessionAudit } from './audit.ts'
 import type { Audit } from './audit.ts'
 import { acceptanceFor, bashRun, cmdCheck } from './check.ts'
 import { concludeFrontmatterMerge } from '../fragments.ts'
@@ -23,7 +23,7 @@ import { gateGit, knowledgeConfigRefusal } from './knowledge-cmds.ts'
 import { retireBranch, retireWorktree, sweepMembers, worktreesOf } from './retire.ts'
 import type { RetireCtx, RetireWhy } from './retire.ts'
 import { retro } from './retro-mods.ts'
-import { countedQc, factorySpawned, isLive, jsonLines, reportsOf, runOf } from './runs.ts'
+import { countedQc, crewRunsOf, factorySpawned, isLive, jsonLines, reportsOf, runOf, runsOfSessions } from './runs.ts'
 import { CREW_NAME_PREFIXES } from '../names.ts'
 import { crewBranch, crewWorktree, dirOf, intOr, PLUGIN, repoOf, run } from './cli.ts'
 import { loadPlan, patchPlan } from './plan-file.ts'
@@ -237,6 +237,8 @@ function mergeCrew(f: Flags, dir: string, repo: string, target: string, crew: Ob
   // contract-025 section 4: the merge is final by now, so a ledger failure is a decision line, never a refusal
   try {
     const cost = crewCost(dir, repo, slug)
+    // crewCost's sweep also rewrote cost-summary.json; a failure there never undoes the merge or the ledger row
+    if (cost.summaryError !== undefined) appendDecision(dir, `cost-summary.json for crew ${slug} not written | ${cost.summaryError}`)
     ledgerAppend(repo, { v: 1, ts: new Date().toISOString(), kind: 'merge', session: path.basename(dir), crew: slug, goal: goalOf(crew), workType: typeof crew.workType === 'string' ? crew.workType : null, process: gates?.process ?? crew.process ?? 'full', qc: needQc, red: needRed, target, base, head, costUsd: cost.usd, ...(cost.usd === null && cost.why !== undefined ? { costWhy: cost.why } : {}) })
   } catch (e) {
     appendDecision(dir, `ledger row for crew ${slug} not written | ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`)
@@ -430,6 +432,9 @@ function finishRun(f: Flags, held: Map<string, string>): Obj {
   }
 
   const passed: Audit[] = []
+  // the spawn ledger covers every run of the session that holds a member of a running crew, not only this run
+  const crewRuns = new Map(runsOfSessions(dir, tdir).filter((r) => [...factorySlugs].some((s) => crewRunsOf([r], s).length > 0)).map((r) => [r.id, r]))
+  recordSpawns(dir, [...crewRuns.values()], factorySlugs, roles)
   const audits = recordRun(dir, wfRun, factorySlugs, roles, passed)
   logPassed(dir, passed.splice(0))
   logFallbacks(dir, results)

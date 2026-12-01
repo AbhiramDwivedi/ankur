@@ -13,8 +13,9 @@ import { transcriptsOf } from './transcripts.ts'
 import type { Flags, Obj } from './core.ts'
 
 export type BudgetVerdict = { held: false } | { held: true; scope: 'run' | 'crew' | 'workType' | 'session'; spentUsd: number | null; limitUsd: number; why: string; ref?: string }
-export type SweepOut = { rows: number; files: number; bad: number; found: number; busy?: true }
-type SweepOpts = { platform?: NodeJS.Platform; waitMs?: number }
+export type SweepOut = { rows: number; files: number; bad: number; found: number; busy?: true; summaryError?: string }
+// `summary: 'always'` rewrites D/cost-summary.json even when the sweep found no new rows (factory cost, a crew start, a crew finish)
+type SweepOpts = { platform?: NodeJS.Platform; waitMs?: number; summary?: 'always' }
 
 const CHUNK = 4 * 1024 * 1024 // a transcript is read in chunks of this size, each cut at its last newline
 const MAIN = 'main'
@@ -102,8 +103,9 @@ export function sessionsOf(dir: string): string[] {
 }
 
 /** Every transcript of every session of the run, main threads first per session; `main` is the first session's main transcript. */
-function runTranscripts(dir: string): { main: string | null; list: { path: string; sid: string; agentId: string | null; meta: any }[] } {
-  const list: { path: string; sid: string; agentId: string | null; meta: any }[] = []
+type Transcript = { path: string; sid: string; agentId: string | null; meta: any }
+function runTranscripts(dir: string): { main: string | null; list: Transcript[] } {
+  const list: Transcript[] = []
   let main: string | null = null
   for (const [i, sid] of sessionsOf(dir).entries()) {
     const tr = transcriptsOf(sid)
@@ -148,7 +150,8 @@ export function sweep(dir: string, repo?: string, opts: SweepOpts = {}): SweepOu
       const cursorPath = `${flat(dir)}/usage-cursor.json`
       // the set of msgIds is loaded once: a lost cursor or a path-case mismatch can then not re-add a row
       const seen = new Set<string>()
-      for (const r of readJsonl(usagePath).rows) if (typeof r.msgId === 'string') seen.add(r.msgId)
+      const prior = readJsonl(usagePath).rows.filter((r) => typeof r.msgId === 'string')
+      for (const r of prior) seen.add(r.msgId)
       let cursor: Obj = {}
       try {
         const c = readJson(cursorPath)
@@ -248,7 +251,16 @@ export function sweep(dir: string, repo?: string, opts: SweepOpts = {}): SweepOu
       let estimate: { usd: number; ts: number } | null = null
       for (const e of estimates.values()) estimate = estimate === null ? { ...e } : { usd: estimate.usd + e.usd, ts: Math.max(estimate.ts, e.ts) }
       writeJsonAtomic(cursorPath, { files, project: tr.main === null ? null : path.basename(path.dirname(tr.main)), ccEstimate: estimate, ccEstimates: Object.fromEntries(estimates) })
-      return { rows: fresh.length, files: read, bad, found: list.length }
+      const out: SweepOut = { rows: fresh.length, files: read, bad, found: list.length }
+      // the summary is rebuilt under the same lock, so two sweeps never write one another's older reading over a newer one
+      if (repo !== undefined && (fresh.length > 0 || opts.summary === 'always')) {
+        try {
+          writeSummary(dir, repo, [...prior, ...fresh], list, platform)
+        } catch (e) {
+          out.summaryError = (e instanceof Error ? e.message : String(e)).slice(0, 300)
+        }
+      }
+      return out
     },
     opts.waitMs === undefined ? {} : { waitMs: opts.waitMs },
   )
@@ -334,7 +346,7 @@ export function crewOfBrief(brief: string, slugs: string[]): string | undefined 
 }
 
 /** Maps each row to a crew slug, `main` or `unattributed`, in the order of contract-025 section 4. */
-export function attributor(dir: string, repo: string, slugs: string[], platform: NodeJS.Platform): (row: Obj) => string {
+export function attributor(dir: string, repo: string, slugs: string[], platform: NodeJS.Platform, transcripts: Transcript[] = runTranscripts(dir).list): (row: Obj) => string {
   const plan = new Set(slugs)
   const norm = (p: string): string => {
     const f = flat(p).replace(/\/+$/, '')
@@ -344,7 +356,7 @@ export function attributor(dir: string, repo: string, slugs: string[], platform:
   const trees = new Map(slugs.flatMap((s) => CREW_NAME_PREFIXES.map((p): [string, string] => [norm(crewWorktree(repo, `${p}${s}`)), s])))
   const spawns = new Map<string, string>()
   for (const e of readJsonl(`${flat(dir)}/events.jsonl`).rows) if (e.event === 'spawn' && typeof e.agentId === 'string' && typeof e.crew === 'string') spawns.set(e.agentId, e.crew)
-  const agents = new Map(runTranscripts(dir).list.filter((a) => a.agentId !== null).map((a) => [a.agentId as string, a]))
+  const agents = new Map(transcripts.filter((a) => a.agentId !== null).map((a) => [a.agentId as string, a]))
   const slugOfLabel = (d: unknown): string | undefined => {
     const p = typeof d === 'string' ? parseLabel(d) : undefined
     return p !== undefined && plan.has(p.slug) ? p.slug : undefined
@@ -485,23 +497,162 @@ const raiseFor = (raises: { ref: string; raiseUsd: number }[], ref: string): num
 
 // ==== crew cost and the command ====
 
-/** The crew's spend in USD, or null with the reason it can't be priced. */
-export function crewCost(dir: string, repo: string, slug: string): { usd: number | null; why?: string } {
-  if (sweepOrRead(dir, repo, { waitMs: 1000 }).busy === true) return { usd: null, why: 'usage sweep busy' }
+// ==== the cost summary (D/cost-summary.json, docs/cost-summary.schema.json) ====
+
+export const SUMMARY_FILE = 'cost-summary.json'
+
+type Tally = { tokens: number; usd: number | null }
+const bySpend = (a: Tally & { name: string }, b: Tally & { name: string }): number => b.tokens - a.tokens || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+// a row is priced once (sumOf) and added to its role, its model and the run: usd is null from the first unpriced row on, never the priced part alone
+const addTo = (t: Tally, a: Tally): void => {
+  t.tokens += a.tokens
+  t.usd = t.usd === null || a.usd === null ? null : t.usd + a.usd
+}
+
+// The role of an agent: its name without the crew slug in front and the `-<n>` of a repeat behind (`floor-view-builder-10` is `builder`), as the retro names it.
+function roleOfName(name: string | undefined, crew: string): string {
+  if (crew === UNATTRIBUTED) return UNATTRIBUTED
+  let n = name ?? ''
+  if (n.startsWith(`${crew}-`)) n = n.slice(crew.length + 1)
+  n = n.replace(/-\d+$/, '')
+  return n === '' ? 'agent' : n
+}
+
+/**
+ * The run's spend by crew, role and model over the run window (approvedSince, the window `factory cost` uses for `run`), rebuilt whole from usage.jsonl.
+ * Attribution is `attributor`'s, once per agent (it can read a brief from disk); a spawn count is the number of distinct agent ids in a crew and role.
+ * A level that holds any unpriced row has usd null (sumOf), never 0.
+ */
+function summaryOf(dir: string, repo: string, usage: Obj[], transcripts: Transcript[], platform: NodeJS.Platform): Obj {
+  const pricing = configOf(repo).pricing
+  const plan = planOf(dir)
+  const since = approvedSince(plan)
+  const rows = since === undefined ? [] : usage.filter((r) => Date.parse(String(r.ts)) >= since)
+  const of = attributor(dir, repo, slugsOf(plan), platform, transcripts)
+  const names = new Map<string, string | undefined>()
+  for (const e of readJsonl(`${flat(dir)}/events.jsonl`).rows) if (e.event === 'spawn' && typeof e.agentId === 'string' && typeof e.agent === 'string') names.set(e.agentId, e.agent)
+  for (const a of transcripts) if (a.agentId !== null) names.set(a.agentId, nameOfMeta(a.meta) ?? names.get(a.agentId))
+  const placed = new Map<string, { crew: string; role: string }>()
+  const byCrew = new Map<string, Map<string, Tally & { ids: Set<string> }>>()
+  const byModel = new Map<string, Tally>()
+  const run: Tally = { tokens: 0, usd: 0 }
+  for (const r of rows) {
+    const id = r.agentId === null || r.agentId === undefined ? null : String(r.agentId)
+    let at = placed.get(id ?? '')
+    if (at === undefined) {
+      const crew = of(r)
+      at = { crew, role: id === null ? MAIN : roleOfName(names.get(id) ?? (typeof r.agent === 'string' ? r.agent : undefined), crew) }
+      placed.set(id ?? '', at)
+    }
+    const roles = byCrew.get(at.crew) ?? new Map()
+    byCrew.set(at.crew, roles)
+    const cell = roles.get(at.role) ?? { tokens: 0, usd: 0, ids: new Set<string>() }
+    roles.set(at.role, cell)
+    const m = String(r.model)
+    const model = byModel.get(m) ?? { tokens: 0, usd: 0 }
+    byModel.set(m, model)
+    const a = sumOf([r], pricing)
+    for (const t of [cell, model, run]) addTo(t, a)
+    if (id !== null) cell.ids.add(id)
+  }
+  const crews = [...byCrew].map(([crew, roles]) => {
+    const total: Tally = { tokens: 0, usd: 0 }
+    for (const c of roles.values()) addTo(total, c)
+    return { name: crew, ...total, roles: [...roles].map(([role, c]) => ({ name: role, spawns: c.ids.size, tokens: c.tokens, usd: c.usd })).sort(bySpend) }
+  }).sort(bySpend)
+  const models = [...byModel].map(([model, t]) => ({ name: model, ...t })).sort(bySpend)
+  return {
+    v: 1,
+    at: new Date().toISOString(),
+    since: since === undefined ? null : plan?.approvedAt,
+    run: { tokens: run.tokens, usd: since === undefined ? null : run.usd },
+    models: models.map((m) => ({ model: m.name, tokens: m.tokens, usd: m.usd })),
+    crews: crews.map((c) => ({ crew: c.name, tokens: c.tokens, usd: c.usd, roles: c.roles.map((r) => ({ role: r.name, spawns: r.spawns, tokens: r.tokens, usd: r.usd })) })),
+  }
+}
+
+/** The first way `s` breaks docs/cost-summary.schema.json (v 1: exact keys, integer tokens and spawns, usd a number or null, an RFC 3339 `at`) or the invariant that (a crew's roles add up to the crew, the crews to run.tokens); undefined when it holds. */
+export function summaryProblem(s: unknown): string | undefined {
+  const keys = (o: unknown, want: string[], what: string): string | undefined =>
+    isObj(o) && Object.keys(o).length === want.length && want.every((k) => k in o) ? undefined : `${what} must have exactly the keys ${want.join(', ')}`
+  const int = (v: unknown): boolean => typeof v === 'number' && Number.isInteger(v) && v >= 0
+  const usd = (v: unknown): boolean => v === null || (typeof v === 'number' && Number.isFinite(v) && v >= 0)
+  const amount = (o: Obj, what: string): string | undefined => (int(o.tokens) ? (usd(o.usd) ? undefined : `${what} usd is not a number or null`) : `${what} tokens is not an integer`)
+  const top = keys(s, ['v', 'at', 'since', 'run', 'models', 'crews'], 'the summary')
+  if (top !== undefined || !isObj(s)) return top ?? 'the summary is not an object'
+  if (s.v !== 1) return 'v is not 1'
+  if (typeof s.at !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)$/.test(s.at) || !Number.isFinite(Date.parse(s.at))) return 'at is not an RFC 3339 time'
+  if (s.since !== null && typeof s.since !== 'string') return 'since is not a string or null'
+  const runKeys = keys(s.run, ['tokens', 'usd'], 'run')
+  if (runKeys !== undefined) return runKeys
+  const runAmount = amount(s.run as Obj, 'run')
+  if (runAmount !== undefined) return runAmount
+  if (!Array.isArray(s.models) || !Array.isArray(s.crews)) return 'models and crews must be arrays'
+  for (const m of s.models) {
+    const p = keys(m, ['model', 'tokens', 'usd'], 'a model') ?? (typeof m.model === 'string' ? amount(m, `model ${m.model}`) : 'a model has no name')
+    if (p !== undefined) return p
+  }
+  const seen = new Set<string>()
+  let total = 0
+  for (const c of s.crews) {
+    const p = keys(c, ['crew', 'tokens', 'usd', 'roles'], 'a crew') ?? (typeof c.crew === 'string' ? amount(c, `crew ${c.crew}`) : 'a crew has no name')
+    if (p !== undefined) return p
+    if (seen.has(c.crew)) return `crew ${c.crew} has two lines`
+    seen.add(c.crew)
+    if (!Array.isArray(c.roles)) return `crew ${c.crew} roles is not an array`
+    let roleTokens = 0
+    for (const r of c.roles) {
+      const q = keys(r, ['role', 'spawns', 'tokens', 'usd'], `a role of ${c.crew}`) ?? (typeof r.role !== 'string' ? 'a role has no name' : !int(r.spawns) ? `role ${c.crew}.${r.role} spawns is not an integer` : amount(r, `role ${c.crew}.${r.role}`))
+      if (q !== undefined) return q
+      roleTokens += r.tokens
+    }
+    if (roleTokens !== c.tokens) return `the roles of crew ${c.crew} add up to ${roleTokens}, not ${c.tokens}`
+    total += c.tokens
+  }
+  return total === (s.run as Obj).tokens ? undefined : `the crews add up to ${total} tokens, not run.tokens ${(s.run as Obj).tokens}`
+}
+
+// Rebuilds the summary whole and writes it atomically, only after it holds the schema. Called under the usage lock.
+function writeSummary(dir: string, repo: string, usage: Obj[], transcripts: Transcript[], platform: NodeJS.Platform): void {
+  const s = summaryOf(dir, repo, usage, transcripts, platform)
+  const bad = summaryProblem(s)
+  if (bad !== undefined) throw new Error(`${SUMMARY_FILE} not written, it breaks docs/cost-summary.schema.json: ${bad}`)
+  writeJsonAtomic(`${flat(dir)}/${SUMMARY_FILE}`, s)
+}
+
+// A crew start waits this long for the usage lock (at most 1 s): the start itself must stay quick, and a start that finds the lock busy leaves the rewrite to the sweep that holds it.
+const START_WAIT_MS = 500
+
+/** Sweeps and rewrites D/cost-summary.json (a crew start). A busy usage lock skips the sweep and the rewrite, never the start, and the result then holds nothing. */
+export function refreshSummary(dir: string, repo: string): { summaryError?: string } {
+  try {
+    const out = sweep(dir, repo, { waitMs: START_WAIT_MS, summary: 'always' })
+    return out.summaryError === undefined ? {} : { summaryError: out.summaryError }
+  } catch (e) {
+    if (e instanceof StoreBusy) return {}
+    throw e
+  }
+}
+
+/** The crew's spend in USD, or null with the reason it can't be priced. The sweep it makes rewrites the cost summary too (a crew finish); a failure to is `summaryError`. */
+export function crewCost(dir: string, repo: string, slug: string): { usd: number | null; why?: string; summaryError?: string } {
+  const swept = sweepOrRead(dir, repo, { waitMs: 1000, summary: 'always' })
+  if (swept.busy === true) return { usd: null, why: 'usage sweep busy' }
+  const summaryError = swept.summaryError === undefined ? {} : { summaryError: swept.summaryError }
   const slugs = slugsOf(planOf(dir))
   if (!slugs.includes(slug)) slugs.push(slug)
   const of = attributor(dir, repo, slugs, process.platform)
   const rows = usageRows(dir).filter((r) => of(r) === slug)
-  if (rows.length === 0) return { usd: null, why: 'not recorded' }
+  if (rows.length === 0) return { usd: null, why: 'not recorded', ...summaryError }
   const s = sumOf(rows, configOf(repo).pricing)
-  return s.usd === null ? { usd: null, why: `not priced: ${s.unpriced.join(', ')}` } : { usd: s.usd }
+  return s.usd === null ? { usd: null, why: `not priced: ${s.unpriced.join(', ')}`, ...summaryError } : { usd: s.usd, ...summaryError }
 }
 
 function costOf(f: Flags): Obj {
   const dir = flat(absDirOf(need(f, 'dir')))
   const repo = flat(need(f, 'repo'))
   const only = str(f, 'crew')
-  const swept = sweepOrRead(dir, repo, {})
+  const swept = sweepOrRead(dir, repo, { summary: 'always' })
   // a busy first sweep with no prior reading: the spend is unknown, never 0
   const unknown = swept.busy === true && !existsSync(`${dir}/usage.jsonl`) && !existsSync(`${dir}/usage-cursor.json`)
   const pricing = configOf(repo).pricing

@@ -6,8 +6,48 @@ const GAP = '  '
 // Every English string the floor shows the client.
 export const TEXT = {
   tabs: {
-    crews: 'Crews', move: 'Your move', decisions: 'Decisions', adrs: 'ADRs', design: 'Design',
+    dashboard: 'Dashboard', crews: 'Crews', move: 'Your move', decisions: 'Decisions', adrs: 'ADRs', design: 'Design',
     withCount: (label: string, n: number) => `${label} (${n})`,
+  },
+  // The dashboard: the pane's first view.
+  dashboard: {
+    sections: { stages: 'STAGES', crews: 'CREWS', spend: 'SPEND', move: 'YOUR MOVE', decisions: 'LATEST DECISIONS' },
+    // the number and slashes a section's name follows: "01 // "
+    head: (n: number) => `${String(n).padStart(2, '0')} // `,
+    // the label of a section's Button, and the name a screen reader reads for it
+    open: (tab: string) => `Open ${tab}`,
+    reading: 'reading',
+    stage: (n: number, of: number) => `Stage ${n} of ${of}`,
+    elapsed: (h: number, m: number) => `${h > 0 ? `${h}h ` : ''}${m}m in`,
+    asOf: (time: string) => `as of ${time}`,
+    older: "(older than the crews' events)",
+    waiting: 'WAITING ON YOU',
+    notPriced: 'not priced',
+    plusNotPriced: (amount: string) => `${amount} + not priced`,
+    noUsage: 'No usage yet',
+    spendNone: 'Spend not recorded yet. The cost meter writes it once an agent reports.',
+    tok: 'tok',
+    total: 'Total',
+    rollup: (n: number) => `+${n} crews`,
+    // the whole line a section ends in when its rows cannot hold every item: `what` names the items ("crews"), or is empty
+    more: (n: number, what: string, key: string, tab: string) => `+${n} more${what === '' ? '' : ` ${what}`}${GAP}${key}: ${tab}`,
+    crewsWord: 'crews',
+    now: 'now:',
+    cols: { crew: 'crew', agents: 'agents', qc: 'QC', checks: 'checks', cost: 'cost', now: 'now' },
+    progress: { spawned: 'spawned', working: 'working', reported: 'reported' },
+    // the short form, drawn when the pane's rows cannot hold the frame, the five heads and the footer: a word or two beside each head
+    short: { spendNone: 'not recorded', moveEmpty: 'nothing waits', decisions: (n: number) => `${n} recorded`, decisionsNone: 'none yet',
+      // the stuck crews named in 02's summary: the first one, and how many more
+      stuckNamed: (n: number, slug: string) => `${n} stuck: ${slug}${n > 1 ? ` +${n - 1}` : ''}`,
+      // the failed re-read and the unfocused pane, each in a few words, where the short form has no line of its own for them
+      readLate: (time: string) => `read failed, as of ${time}`, focusHint: 'ctrl+x tab: use the floor' },
+    // the line under the header when a later read of the run failed: the numbers shown are the last good read's
+    readLate: (message: string, time: string) => `${message}. These numbers are as of ${time}.`,
+    outsideCrews: 'Outside crews',
+    spawns: (n: number) => `${n} ${n === 1 ? 'spawn' : 'spawns'}`,
+    tokens: (n: number) => `${n.toLocaleString('en-US')} tok`,
+    usd: (usd: number | null) => (usd === null ? 'not priced' : `$${usd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`),
+    otherModel: 'Other model',
   },
   band: { name: 'ankur', noGoal: '(no goal)', floor: 'Floor', planning: 'planning', live: 'live run', allMerged: (n: number) => `all ${n} merged`, lastFinished: (date: string) => `last run finished ${date}` },
   running: 'running',
@@ -109,6 +149,12 @@ export const TEXT = {
     list: 'Drawn as a list: the diagram is wider than the pane.',
   },
 } as const
+
+// A model id as its family in words ("claude-opus-4-7" is "Opus"), never the raw id.
+export function modelFamily(model: string): string {
+  const family = /(opus|sonnet|haiku)/i.exec(model)?.[1]
+  return family === undefined ? TEXT.dashboard.otherModel : `${family[0]!.toUpperCase()}${family.slice(1).toLowerCase()}`
+}
 
 // A text without its leading `[goal-id] ` prefix.
 export const withoutGoalId = (t: string): string => t.replace(/^\[[a-z0-9-]+\] /i, '')

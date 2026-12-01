@@ -427,6 +427,29 @@ function byRecordedName(rows: Json[], slugs: string[]): { crew: string; role: st
   return startedDirectly(name, slugs) ? { crew: 'main', role: roleOf({ crew: 'main', agent: name }) } : { crew: 'unattributed', role: 'unattributed' }
 }
 
+type CostSummary = {
+  run: { tokens: number; usd: number | null }
+  models: { model: string; tokens: number; usd: number | null }[]
+  crews: { crew: string; tokens: number; usd: number | null; roles: { role: string; spawns: number; tokens: number; usd: number | null }[] }[]
+}
+const KEYS = (o: any, keys: string[]): boolean => o !== null && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).length === keys.length && keys.every((k) => k in o)
+const isInt = (v: unknown): boolean => Number.isInteger(v) && (v as number) >= 0
+const isUsd = (v: unknown): boolean => v === null || (typeof v === 'number' && Number.isFinite(v) && v >= 0)
+const isAmount = (o: any): boolean => isInt(o.tokens) && isUsd(o.usd)
+
+/** `<dir>/cost-summary.json` when it exists and holds docs/cost-summary.schema.json (v 1, exact keys, integer tokens and spawns, usd a number or null) and its crews add up to run.tokens; else null, and the caller counts from the usage rows as before. */
+function readCostSummary(dir: string): CostSummary | null {
+  const s = readJson(join(dir, 'cost-summary.json'))
+  if (!KEYS(s, ['v', 'at', 'since', 'run', 'models', 'crews']) || s.v !== 1 || typeof s.at !== 'string' || Number.isNaN(Date.parse(s.at))) return null
+  if (!(s.since === null || typeof s.since === 'string') || !KEYS(s.run, ['tokens', 'usd']) || !isAmount(s.run)) return null
+  if (!Array.isArray(s.models) || !Array.isArray(s.crews)) return null
+  if (!s.models.every((m: any) => KEYS(m, ['model', 'tokens', 'usd']) && typeof m.model === 'string' && isAmount(m))) return null
+  const roleOk = (r: any) => KEYS(r, ['role', 'spawns', 'tokens', 'usd']) && typeof r.role === 'string' && isInt(r.spawns) && isAmount(r)
+  if (!s.crews.every((c: any) => KEYS(c, ['crew', 'tokens', 'usd', 'roles']) && typeof c.crew === 'string' && isAmount(c) && Array.isArray(c.roles) && c.roles.every(roleOk))) return null
+  if (s.crews.reduce((n: number, c: any) => n + c.tokens, 0) !== s.run.tokens) return null
+  return s as CostSummary
+}
+
 function costPart(ctx: Ctx): Part {
   const M = ctx.M
   const planned = readJson(join(ctx.dir, 'plan.json'))
@@ -439,9 +462,23 @@ function costPart(ctx: Ctx): Part {
   const crewUsd = new Map<string, number | null>()
   let total = 0
   let totalUsd: number | null = 0
+  const summary = readCostSummary(ctx.dir)
+  // a summary carries its own prices (from the client's pricing config at the sweep), so usd is kept even when this repo's config is gone
+  const priced = summary !== null || ctx.pricing !== undefined
+  if (summary !== null) {
+    total = summary.run.tokens
+    totalUsd = summary.run.usd
+    for (const m of summary.models) models.set(keyPart(m.model), (models.get(keyPart(m.model)) ?? 0) + m.tokens)
+    for (const c of summary.crews) {
+      const kc = keyPart(c.crew)
+      crews.set(kc, (crews.get(kc) ?? 0) + c.tokens)
+      crewUsd.set(kc, c.usd)
+      for (const r of c.roles) by.set(`${kc}.${keyPart(r.role)}`, { tokens: r.tokens, usd: r.usd, spawns: r.spawns })
+    }
+  }
   // the run window is bin/cost.ts `approvedSince` (the plan's approvedAt), as in `factory.ts cost` run.since: rows before it belong to earlier work
   const since = approvedSince(planned)
-  for (const [id, all] of ctx.rowsOf) {
+  if (summary === null) for (const [id, all] of ctx.rowsOf) {
     const rows = since === undefined ? all : all.filter((r) => Date.parse(r.ts) >= since)
     if (rows.length === 0) continue
     const a = id === null ? { crew: 'main', role: 'main' } : (ctx.agents.get(id) ?? byRecordedName(rows, slugs))
@@ -461,7 +498,7 @@ function costPart(ctx: Ctx): Part {
     }
     by.set(k, acc)
   }
-  for (const e of ctx.events) {
+  if (summary === null) for (const e of ctx.events) {
     if (e.event !== 'spawn' || e.by === 'factory' || !e.crew) continue
     const k = `${keyPart(e.crew)}.${roleOf(e)}`
     const acc = by.get(k) ?? { tokens: 0, usd: 0, spawns: 0 }
@@ -470,15 +507,15 @@ function costPart(ctx: Ctx): Part {
   }
   if (total <= 0) return { measures: M, findings: [] }
   const tot = put(M, 'cost.tokens.total', total) as string
-  if (totalUsd !== null && ctx.pricing !== undefined) put(M, 'cost.usd.total', totalUsd)
-  for (const [c, v] of crews) { put(M, `cost.tokens.${c}`, v); const u = crewUsd.get(c); if (u !== null && u !== undefined && ctx.pricing !== undefined) put(M, `cost.usd.${c}`, u) }
+  if (totalUsd !== null && priced) put(M, 'cost.usd.total', totalUsd)
+  for (const [c, v] of crews) { put(M, `cost.tokens.${c}`, v); const u = crewUsd.get(c); if (u !== null && u !== undefined && priced) put(M, `cost.usd.${c}`, u) }
   for (const [m, v] of models) put(M, `cost.modelTokens.${m}`, v)
   for (const [k, a] of by) { put(M, `cost.tokens.${k}`, a.tokens); put(M, `cost.spawns.${k}`, a.spawns) }
   const top = [...by.entries()].filter(([, a]) => a.tokens >= total * SHARE).sort((x, y) => y[1].tokens - x[1].tokens || (x[0] < y[0] ? -1 : 1)).slice(0, MAX_COST_FINDINGS)
   for (const [k, a] of top) {
     const [crew, ...r] = k.split('.')
     const role = r.join('.')
-    const usd = a.usd !== null && ctx.pricing !== undefined && a.usd > 0 ? a.usd : null
+    const usd = a.usd !== null && priced && a.usd > 0 ? a.usd : null
     if (usd !== null) M[`cost.usd.${k}`] = usd
     F.push(finding(M, `P-cost-role-${k}`, 'cost', `${k === 'main.main' ? 'The main session' : k === 'unattributed.unattributed' ? 'Agents with no spawn event' : `Role ${role} in crew ${crew}`} used ${fmtTokens(a.tokens)} tokens${a.spawns > 0 ? ` over ${plural(a.spawns, 'spawn')}` : ''}, of ${fmtTokens(total)} in the run`,
       keys(`cost.tokens.${k}`, a.spawns > 0 ? `cost.spawns.${k}` : null, usd !== null ? `cost.usd.${k}` : null, tot), { wallMs: null, tokens: a.tokens, usd },

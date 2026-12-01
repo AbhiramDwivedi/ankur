@@ -8,8 +8,10 @@ import { TEXT, cutAtWord } from '../text.ts'
 const cells = (s: string) => [...s].length
 
 // The title as far as `room` cells allow, never over TITLE_MAX: whole, cut at a word with `…`, or null below BAND_MIN_GOAL.
-function fitGoal(goal: string, room: number): string | null {
+// With `whole` (the band of a followed run) a title that does not fit is left out, never cut: that band carries no cut mark.
+function fitGoal(goal: string, room: number, whole: boolean): string | null {
   if (room < WIDTH.BAND_MIN_GOAL) return null
+  if (whole && cells(goal) > Math.min(room, WIDTH.TITLE_MAX)) return null
   return cutAtWord(goal, Math.min(room, WIDTH.TITLE_MAX))
 }
 
@@ -59,7 +61,7 @@ export function band(el: El, v: FloorView, onOpen: () => void, columns: number, 
   dropPart('stuck', 'planning')
   const room = columns - WIDTH.BAND_SLACK - fixedOf() - WIDTH.BAND_GAP
   // the goal goes first, so it never comes back once a lower part has gone
-  const goal = shown !== tail || !showName ? null : fitGoal(v.goal ?? TEXT.band.noGoal, room)
+  const goal = shown !== tail || !showName ? null : fitGoal(v.goal ?? TEXT.band.noGoal, room, mark !== null)
   return (
     <Box flexDirection="row" gap={WIDTH.BAND_GAP}>
       {showName && <Box flexShrink={0}><Text bold>{TEXT.band.name}</Text></Box>}

@@ -40,6 +40,17 @@ export type DecisionView = { run: string; time: string; text: string; why: strin
 export type AdrView = { file: string; title: string; status: string }
 export type DiagramView = { heading: string; lines: string[] | null; source: string }
 
+// <run dir>/cost-summary.json, version 1 (docs/cost-summary.schema.json): spend by model, crew and role. A null usd is unpriced.
+export type CostAmount = { tokens: number; usd: number | null }
+export type CostSummary = {
+  v: 1
+  at: string
+  since: string | null
+  run: CostAmount
+  models: Array<{ model: string } & CostAmount>
+  crews: Array<{ crew: string; roles: Array<{ role: string; spawns: number } & CostAmount> } & CostAmount>
+}
+
 export type FloorView = {
   source: 'run' | 'fixture' | 'none'
   dir: string | null
@@ -48,6 +59,8 @@ export type FloorView = {
   eventLines: number
   /** ISO time a finished run ended (plan has crews, all merged or dropped), else null. */
   finishedAt: string | null
+  /** ISO time the run's plan was approved (the elapsed time counts from it), else null. */
+  approvedAt: string | null
   /** The session's own finished run, when the floor follows another live run instead; else null. */
   own?: { dir: string; finishedAt: string } | null
   /** True when the person typed the target (`/floor <dir>`): the floor never moves off it. */
@@ -57,10 +70,14 @@ export type FloorView = {
   decisions: DecisionView[]
   adrs: AdrView[]
   diagrams: DiagramView[]
+  /** The run's cost summary, or null when the file is missing or does not match the pinned shape ("not recorded"). */
+  cost: CostSummary | null
+  /** The newest ts of any event line of the run (the cost's staleness is read against it), else null. */
+  newestEventAt: string | null
   error: string | null
 }
 
-export type Tab = 'crews' | 'move' | 'decisions' | 'adrs' | 'design'
+export type Tab = 'dashboard' | 'crews' | 'move' | 'decisions' | 'adrs' | 'design'
 
 // The action preview the floor has open: the exact line to put in the prompt box and where the check of it stands.
 // `item` is an inbox item's id, or a stuck crew's slug when `verb` is null (a stuck-crew message). `code` is what the
@@ -77,6 +94,10 @@ export type FillView = {
   decision: string | null
 }
 
+// A read of the run that failed after an earlier one worked: the pane keeps the last good numbers and says which read failed
+// (`message`, a whole line) and when the last good read was (`goodAt`, ms).
+export type ReadLate = { message: string; goodAt: number }
+
 // what ankur keeps in the session's $.state, so it survives a hot reload of the hooks module;
 // the floor's keys hold what its band and pane show
 declare module 'claude-code' {
@@ -92,6 +113,7 @@ declare module 'claude-code' {
       selected: Shaped<string | null>
       preview: Shaped<string | null>
       fill: Shaped<FillView | null>
+      readLate: Shaped<ReadLate | null>
     }
   }
 }

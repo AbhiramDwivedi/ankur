@@ -78,6 +78,8 @@ export interface Run {
   crews: Crew[]
   goals: Goal[]
   messages: { ts: string; from: string; to: string; summary: string }[]
+  /** The newest ts of any event line, whatever its crew (main included); null with none. */
+  newestEventAt: string | null
   skipped: Skipped[]
 }
 export interface PlanCrew {
@@ -174,6 +176,7 @@ export function createReducer(): Reducer {
   const spawnBy = new Map<string, string | null>() // agentId -> the spawn line's `by`; read by the store, not published
   const titles = new Map<string, string>() // workflow label -> card title from a `title` event; read by the store, not published
   let seq = 0
+  let newestEventAt: string | null = null
 
   function crewOf(slug: string): CrewAcc {
     let c = crews.get(slug)
@@ -214,6 +217,7 @@ export function createReducer(): Reducer {
       return undefined
     }
     if (kind === null || !EVENTS.has(kind) || slug === null || slug === '' || agent === null || agent === '' || ts === null) return undefined
+    if (timeOf(ts) !== -Infinity && (newestEventAt === null || timeOf(ts) > timeOf(newestEventAt))) newestEventAt = ts
     if (slug === 'main') return undefined // crew main is never a crew
     const acc = crewOf(slug)
     if (!agentCrew.has(agent)) agentCrew.set(agent, slug)
@@ -395,6 +399,7 @@ export function createReducer(): Reducer {
       messages: [...pairs.values()]
         .sort((a, b) => timeOf(a.ts) - timeOf(b.ts) || a.seq - b.seq)
         .map((p) => ({ ts: p.ts, from: p.from, to: p.to, summary: p.summary })),
+      newestEventAt,
       skipped: skipped.map((s) => ({ ...s })),
     }
   }

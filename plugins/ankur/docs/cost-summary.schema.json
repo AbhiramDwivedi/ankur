@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ankur cost summary, version 1",
+  "description": "<ankur dir>/cost-summary.json, rewritten whole by every cost sweep (bin/cost.ts): the run's spend by crew, role and model over the run window (the plan's approvedAt). The floor's load.ts and the retro's costPart in retro/problems.ts read it and validate it first. Every amount is a number, or null when any of its rows is unpriced (never 0 for unknown). Token counts and spawns are integers. The crews' tokens add up to run.tokens, and a crew's roles' tokens add up to the crew's tokens; a schema cannot say that, so a reader checks it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["v", "at", "since", "run", "models", "crews"],
+  "properties": {
+    "v": { "const": 1 },
+    "at": { "description": "RFC 3339 time of the write.", "type": "string", "format": "date-time" },
+    "since": { "description": "plan.approvedAt as RFC 3339, or null when the plan has none.", "type": ["string", "null"] },
+    "run": { "$ref": "#/$defs/amount" },
+    "models": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["model", "tokens", "usd"],
+        "properties": {
+          "model": { "type": "string" },
+          "tokens": { "$ref": "#/$defs/tokens" },
+          "usd": { "$ref": "#/$defs/usd" }
+        }
+      }
+    },
+    "crews": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["crew", "tokens", "usd", "roles"],
+        "properties": {
+          "crew": { "description": "A plan slug, or main, hotfix or unattributed.", "type": "string" },
+          "tokens": { "$ref": "#/$defs/tokens" },
+          "usd": { "$ref": "#/$defs/usd" },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["role", "spawns", "tokens", "usd"],
+              "properties": {
+                "role": { "type": "string" },
+                "spawns": { "type": "integer", "minimum": 0 },
+                "tokens": { "$ref": "#/$defs/tokens" },
+                "usd": { "$ref": "#/$defs/usd" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "tokens": { "type": "integer", "minimum": 0 },
+    "usd": { "type": ["number", "null"], "minimum": 0 },
+    "amount": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tokens", "usd"],
+      "properties": {
+        "tokens": { "$ref": "#/$defs/tokens" },
+        "usd": { "$ref": "#/$defs/usd" }
+      }
+    }
+  }
+}

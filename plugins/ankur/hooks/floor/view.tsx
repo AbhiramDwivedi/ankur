@@ -2,7 +2,7 @@
 // (the engine's module scan refuses a function handed `$`), so the hooks resolve and pass down.
 // The band and each tab live in view/*; this file keeps the pane frame, the glance and the shared helpers.
 import type { Elements } from 'claude-code'
-import type { CrewView, FloorView, Tab } from './types.ts'
+import type { CrewView, FloorView, ReadLate, Tab } from './types.ts'
 import type { FillView } from '../../types/index.d.ts'
 import type { Verb } from './actions.ts'
 import { GLYPH, HOTKEY, TONE, VERDICT_TONE, WIDTH } from './style.ts'
@@ -13,6 +13,7 @@ import { move } from './view/move.tsx'
 import { decisions } from './view/decisions.tsx'
 import { adrs } from './view/adrs.tsx'
 import { design } from './view/design.tsx'
+import { dashboard } from './view/dashboard.tsx'
 
 export { band }
 
@@ -102,11 +103,32 @@ export interface PaneData {
   preview: string | null
   // the open preview's state, for the line in `preview`
   fill: FillView | null
+  // a failed read after a good one: the dashboard keeps the last numbers and says which read failed
+  late?: ReadLate | null
   isFocused: boolean
   columns: number
+  // the pane's body rows (scroll.bodyRows), which the dashboard shares between its sections; absent, it shows everything
+  rows?: number
   // one sideways scroll step, in columns
   scrollStep: number
 }
+
+// A crew's agents, QC rounds, check runs and retries, counted once for every view that shows them. The loader counts a QC engineer named
+// `-2` or later as a retry; it is a QC round, so the QC rounds are the QC members, and that round is taken out of the retries.
+export function crewCounts(c: CrewView): { agents: number; qc: number; checks: number; retries: number; spawned: number } {
+  const n = c.counts
+  const qc = Math.max(c.members.filter(m => m.type === 'ankur:qc-engineer').length, n.qc)
+  const asRetry = Math.max(0, qc - n.qc)
+  const retries = Math.max(0, n.retry - asRetry)
+  return { agents: n.work + retries, qc, checks: n.runner, retries, spawned: n.work + n.retry + n.qc + n.runner }
+}
+
+// What a crew with no counts says in the counts' place: only a planned, merged or dropped crew says it. A running or stuck crew is at work,
+// so it says nothing there ("not started" would contradict its state and its latest event). Null when it says nothing.
+export const noCountsWord = (c: CrewView): string | null => (c.stuck || c.status === 'running' ? null : TEXT.crews.noCounts(c.status))
+
+// The members the counts above count: the view's members lead with the project manager, which no count includes.
+export const agentMembers = (c: CrewView): CrewView['members'] => c.members.slice(c.members.length - crewCounts(c).spawned)
 
 export const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, Math.max(1, n - 1))}${GLYPH.ellipsis}` : t)
 
@@ -176,13 +198,18 @@ function header(el: El, d: PaneData) {
   )
 }
 
-// The tab row: every tab a plain Button that draws its key; the active one bold and underlined, holding the focus
+// The tab row of a drill-down: the key back to the dashboard, then every tab a plain Button that draws its key; the active one bold and underlined, holding the focus
 // unless a preview's Cancel does. It wraps rather than cuts at a narrow width.
-function tabRow(el: El, d: PaneData, k: PaneCalls) {
+export function tabRow(el: El, d: PaneData, k: PaneCalls, home = true) {
   const { Box, Text, Button } = el
   const needs = countsOf(d.view).needs
   return (
     <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
+      {home && (
+        <Box key="tabboxdashboard">
+          <Button key="tabdashboard" plain hotkey={HOTKEY.dashboard.home} onPress={() => k.onTab('dashboard')}><Text dimColor>{TEXT.tabs.dashboard}</Text></Button>
+        </Box>
+      )}
       {TABS.map(t => {
         const active = t.id === d.tab
         const label = t.id === 'move' && needs > 0 ? TEXT.tabs.withCount(t.label, needs) : t.label
@@ -202,6 +229,7 @@ function tabRow(el: El, d: PaneData, k: PaneCalls) {
 export function pane(el: El, d: PaneData, k: PaneCalls) {
   const { Box, Text } = el
   const v = d.view
+  if (d.tab === 'dashboard') return dashboard(el, d, k)
   // nothing has read a run yet: say so, and draw nothing else
   if (v.source === 'none' && v.error === null && v.loadedAt === 0) return <Text dimColor>{TEXT.reading}</Text>
   const body = v.source === 'none' ? <Text dimColor>{TEXT.noRunOpen}</Text>
