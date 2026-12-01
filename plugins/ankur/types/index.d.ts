@@ -48,6 +48,10 @@ export type FloorView = {
   eventLines: number
   /** ISO time a finished run ended (plan has crews, all merged or dropped), else null. */
   finishedAt: string | null
+  /** The session's own finished run, when the floor follows another live run instead; else null. */
+  own?: { dir: string; finishedAt: string } | null
+  /** True when the person typed the target (`/floor <dir>`): the floor never moves off it. */
+  pinned?: boolean
   crews: CrewView[]
   needs: NeedView[]
   decisions: DecisionView[]

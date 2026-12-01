@@ -160,14 +160,17 @@ function header(el: El, d: PaneData) {
     )
   }
   const withCounts = d.columns >= WIDTH.HEADER_COUNTS_MIN
-  const room = Math.max(WIDTH.HEADER_MIN_TITLE, d.columns - (withCounts ? headerCountsWidth(v) + [...GAP].length : 0))
+  // a followed run is not the one the person started: its goal gets the whole line, and the counts go below it
+  const stacked = v.own != null
+  const room = Math.max(WIDTH.HEADER_MIN_TITLE, d.columns - (withCounts && !stacked ? headerCountsWidth(v) + [...GAP].length : 0))
   const title = cutAtWord(v.goal ?? TEXT.band.noGoal, Math.min(room, WIDTH.TITLE_MAX))
   return (
     <Box flexDirection="column">
-      <Box flexDirection="row" columnGap={2}>
+      <Box flexDirection={stacked ? 'column' : 'row'} columnGap={2}>
         <Box flexShrink={1} minWidth={WIDTH.HEADER_MIN_TITLE}><Text bold wrap="truncate-end">{title}</Text></Box>
-        {d.columns >= WIDTH.HEADER_COUNTS_MIN && <Box flexShrink={0}>{headerCounts(el, v)}</Box>}
+        {(stacked || d.columns >= WIDTH.HEADER_COUNTS_MIN) && <Box flexShrink={0}>{headerCounts(el, v)}</Box>}
       </Box>
+      {v.own != null &&<Text dimColor wrap="wrap">{TEXT.yourRunFinished(v.own.finishedAt.slice(0, 10))}</Text>}
       {hint}
     </Box>
   )

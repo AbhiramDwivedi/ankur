@@ -4,14 +4,14 @@
 import path from 'node:path'
 import { accessSync, constants as fsConstants, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
-import { CliError, configOf, flat, isObj, listOf, need, parseLabel, readJson, refuse, str, usage } from '../core.ts'
+import { CliError, configOf, flat, shellWord, isObj, listOf, need, parseLabel, readJson, refuse, str, usage } from '../core.ts'
 import type { Flags, Obj } from '../core.ts'
 import { releaseLease, takeLease, writeJsonAtomic } from '../lock.ts'
 import { profilesOf } from '../worktypes.ts'
 import { parsePlan, planVerdict, unbannered } from '../../hooks/register.ts'
 import { goalOf, RUN_GOAL } from '../../hooks/intake.ts'
 import { acceptanceCommand, goalSections } from './goal-file.ts'
-import { guardedOf, isTestPath, mergeIn, operationInProgress } from './crew.ts'
+import { guardedOf, isTestPath, mergeIn, operationInProgress, ownsOutside } from './crew.ts'
 import { CREW_STATE, learnedOf, readQuiet, setCrewState } from './decisions.ts'
 import { redRecord } from './finish.ts'
 import { escalate, verifiedItems } from '../inbox.ts'
@@ -476,6 +476,20 @@ function cmdStartResume(f: Flags, c: StartCtx, slug: string, kind: string): Obj 
   // A crew of an unapproved goal is never resumed
   if (crew !== undefined && unapprovedGoals(c.plan).has(goalOf(crew))) throw refuse({ slug, why: `its goal ${goalOf(crew)} is not approved (approvedAt is null)` })
   if (crew === undefined || crew.status !== 'running' || factorySpawned(c.dir, slug) === undefined) throw refuse({ slug, why: kind === 'stale' ? 'not stale' : 'not restartable' })
+  // A scope answer resumes a stop that named files outside the crew's owns: refuse until owns cover them, before the lease, the
+  // worktree sync and the answers store. start never writes owns; the printed owns-extend commands do.
+  const wtDir = crewWorktree(c.repo, slug)
+  if (kind === 'answers' && answers.some((x) => isObj(x) && x.at === 'scope') && existsSync(wtDir)) {
+    const { outside } = ownsOutside({ dir: c.dir, repo: c.repo, slug, wt: wtDir, target: c.settings.target })
+    if (outside.length > 0) {
+      // a name with a glob character would extend owns past that one file, so it gets no command
+      const globby = (file: string): boolean => /[*?[\]{}()!\\]/.test(file)
+      const cmds = outside.filter((file) => !globby(file)).map((file) => `node ${shellWord(PLUGIN)}/bin/factory.ts owns-extend --dir ${shellWord(c.dir)} --slug ${shellWord(slug)} --glob ${shellWord(file)} --reason "client approved the scope stop"`)
+      const byHand = outside.filter(globby)
+      const hand = byHand.length === 0 ? '' : `\nNo command is printed for ${byHand.join(', ')}: its name holds a glob character. Extend owns by hand with owns-extend and the literal path.`
+      throw new CliError(2, { error: `scope resume refused: ${slug} owns do not cover ${outside.join(', ')}. To approve, run each command below, then resume again.${cmds.length > 0 ? `\n${cmds.join('\n')}` : ''}${hand}\nTo refuse, answer at the task that wrote the file and order the revert.` })
+    }
+  }
   // tasks and done are rebuilt from every run of the crew in the runs root (T's parent), T included, not from T alone:
   // a resumed run that took saved tasks has no planner result, and its done list holds tasks no member of it ran.
   let runs: WfRun[] = []
@@ -818,25 +832,36 @@ export function checkArgsFile(f: Flags): void {
 function perCrewWorkflows(f: Flags, out: Obj): Obj[] {
   const ankur = out.ankur
   if (str(f, 'slug') !== undefined || ankur?.kind !== 'stage' || !Array.isArray(ankur.crews) || ankur.crews.length === 0) return []
-  const list: Obj[] = []
-  for (const e of ankur.crews as Obj[]) {
-    const file = `${ankur.dir}/crews/${e.slug}/stage-args.json`
-    try {
-      mkdirSync(path.dirname(file), { recursive: true })
-      writeFileSync(file, JSON.stringify({ ...out, ankur: { ...ankur, crews: [e] } }) + '\n')
-    } catch (err) {
-      throw usage(`cannot write ${flat(file)}: ${(err as Error).message}`)
-    }
-    list.push({ slug: e.slug, workflowArgs: { ankurFile: flat(file) } })
+  return (ankur.crews as Obj[]).map((e) => crewArgsFile(out, e))
+}
+
+// One crew's stage args file: the stage args with only crew e. A start and a resume both write it, so a rerun never keeps old content.
+function crewArgsFile(out: Obj, e: Obj): Obj {
+  const ankur = out.ankur
+  const file = `${ankur.dir}/crews/${e.slug}/stage-args.json`
+  try {
+    mkdirSync(path.dirname(file), { recursive: true })
+    writeFileSync(file, JSON.stringify({ ...out, ankur: { ...ankur, crews: [e] } }) + '\n')
+  } catch (err) {
+    throw usage(`cannot write ${flat(file)}: ${(err as Error).message}`)
   }
-  return list
+  return { slug: e.slug, workflowArgs: { ankurFile: flat(file) } }
+}
+
+// start --slug S --resume K without --args-file: the resumed crew's args file, and the workflowArgs that name it.
+function resumeWorkflowArgs(f: Flags, out: Obj): Obj | undefined {
+  const ankur = out.ankur
+  if (str(f, 'resume') === undefined || ankur?.kind !== 'stage' || !Array.isArray(ankur.crews) || ankur.crews.length !== 1) return undefined
+  return crewArgsFile(out, ankur.crews[0]).workflowArgs
 }
 
 export function argsFileOut(f: Flags, out: Obj): Obj {
   const p = str(f, 'args-file')
   if (p === undefined) {
     const wf = perCrewWorkflows(f, out)
-    return wf.length > 0 ? { ...out, workflows: wf } : out
+    if (wf.length > 0) return { ...out, workflows: wf }
+    const resumed = resumeWorkflowArgs(f, out)
+    return resumed !== undefined ? { ...out, workflowArgs: resumed } : out
   }
   if (!path.isAbsolute(p)) throw usage(`--args-file needs an absolute path, got ${p}`)
   try {

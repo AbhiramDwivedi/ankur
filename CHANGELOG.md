@@ -2,6 +2,10 @@
 
 Newest first. The [README](README.md) covers what Ankur does and how to use it. The plugin was called truss before 0.36.0 and foundry before 0.12.0; entries below 0.36.0 use the old names. <!-- ankur-allow-truss --> Since 0.27.0, every entry uses the role names of the project manager rename: the project manager leads a crew, and the program manager (PM) is the main session.
 
+## 0.45.4 (2026-11-30)
+
+Smoother resumes and a clearer finish. `start --resume answers` now refuses to resume a crew that stopped on a scope question until its owned files cover what it asked for, and prints the exact `owns-extend` command to run. `start --resume` returns the workflow args to relaunch with, `finish --result` accepts the Workflow task output as it comes, and a `finish --result` given a transcript dir that holds no run fails with a message instead of merging nothing. `finish` also lists, for each merged crew, the new knowledge-doc lint failures that crew added; it informs and never blocks. On the factory floor, once your own run is over the finished-session band points to the repo's live run, and `/floor` follows it the same way. Update with `claude plugin marketplace update ankur`, then `claude plugin update ankur@ankur`, then restart Claude Code.
+
 ## 0.45.3 (2026-11-29)
 
 A security fix to the guard that stops an agent from answering the client's questions in the client's own session. A question the engine closed at the end of a run no longer switches the guard off, since a later client answer can still reopen it, and a command that uses `&>` next to claude and a resume flag is now read as a whole line, because `sh` and `dash` read `&>` as a break between two commands. Update with `claude plugin marketplace update ankur`, then `claude plugin update ankur@ankur`, then restart Claude Code.

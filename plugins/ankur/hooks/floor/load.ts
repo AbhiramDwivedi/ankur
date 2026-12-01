@@ -24,7 +24,7 @@ const INBOX_TAIL = 2 * 1024 * 1024
 
 // loadedAt stays 0 until something has read: a read that found no run, or failed, passes the time it read at.
 export const emptyView = (error: string | null = null, now = 0): FloorView => ({
-  source: 'none', dir: null, goal: null, loadedAt: now, eventLines: 0, finishedAt: null,
+  source: 'none', dir: null, goal: null, loadedAt: now, eventLines: 0, finishedAt: null, own: null, pinned: false,
   crews: [], needs: [], decisions: [], adrs: [], diagrams: [], error,
 })
 
@@ -484,6 +484,61 @@ export async function newestRunDir(fs: Fs, repo: string, sessionId?: string): Pr
   return best?.dir ?? null
 }
 
+// A run is live when its plan is approved, it is not finished, and its events file was written in the last 24 h.
+export const LIVE_MS = 24 * 3_600_000
+
+export interface Pick { dir: string | null; own: { dir: string; finishedAt: string } | null }
+
+// Chooses the run a floor that was not told one shows: the session's own run while it is unfinished, else the newest live run (newest
+// approvedAt), else the own run, else the newest run by events (newestRunDir). It writes nothing; a poll lists <git common dir>/ankur and
+// stats each run's plan.json and events.jsonl, and reads a plan.json only when its mtime changed.
+export function createDiscovery() {
+  const plans = new Map<string, { mtimeMs: number; approvedAt: number; finished: boolean }>()
+  let commonKey = ''
+  let common: string | null = null
+  return {
+    async pick(fs: Fs, repo: string, sessionId: string | undefined, now: number): Promise<Pick> {
+      if (commonKey !== repo) { common = await gitCommonDir(fs, repo); commonKey = repo; plans.clear() }
+      if (common === null) return { dir: null, own: null }
+      const root = `${common}/ankur`
+      let entries: Awaited<ReturnType<Fs['list']>>
+      try { entries = await fs.list(root) } catch { return { dir: null, own: null } }
+      let live: { dir: string; approved: number } | null = null
+      let own: { dir: string; finishedAt: string; finished: boolean } | null = null
+      const seen = new Set<string>()
+      let newest: { dir: string; t: number } | null = null
+      for (const e of entries) {
+        if (e.kind !== 'dir' || e.name === 'shared') continue
+        const dir = `${root}/${e.name}`
+        try {
+          const ps = await fs.stat(`${dir}/plan.json`)
+          let p = plans.get(dir)
+          if (p === undefined || p.mtimeMs !== ps.mtimeMs) {
+            let raw: unknown = null
+            try { raw = JSON.parse(await text(fs, `${dir}/plan.json`)) } catch { /* a plan being written */ }
+            const approvedAt = Date.parse(String((raw as { approvedAt?: unknown } | null)?.approvedAt ?? ''))
+            p = { mtimeMs: ps.mtimeMs, approvedAt, finished: raw === null ? false : runFinished(raw) }
+            if (raw !== null) plans.set(dir, p)
+          }
+          seen.add(dir)
+          let events = 0
+          try { events = (await fs.stat(`${dir}/events.jsonl`)).mtimeMs } catch { /* no events yet */ }
+          if (events > 0 && (newest === null || events > newest.t)) newest = { dir, t: events }
+          if (e.name === sessionId) own = { dir, finishedAt: new Date(events).toISOString(), finished: p.finished }
+          else if (!p.finished && !Number.isNaN(p.approvedAt) && events > 0 && now - events <= LIVE_MS && (live === null || p.approvedAt > live.approved)) live = { dir, approved: p.approvedAt }
+        } catch {
+          // no plan.json: not a run
+        }
+      }
+      for (const k of plans.keys()) if (!seen.has(k)) plans.delete(k)
+      if (own !== null && !own.finished) return { dir: own.dir, own: null }
+      if (live !== null) return { dir: live.dir, own: own === null ? null : { dir: own.dir, finishedAt: own.finishedAt } }
+      if (own !== null) return { dir: own.dir, own: null }
+      return { dir: newest?.dir ?? null, own: null }
+    },
+  }
+}
+
 // Where the loader is in one rolled log: the highest rolled n folded, the byte offset into the live file, the lines folded.
 // `mirrored`: the live file was a copy of the newest rolled file at the last poll, so none of its lines were folded.
 interface Log { name: string; last: number; offset: number; lines: number; mirrored: boolean }
@@ -785,7 +840,7 @@ export function createLoader() {
       }
       const done = finishedAt !== null
       return {
-        source: 'run', dir, goal: r.plan === null ? null : shortTitle(r.plan), loadedAt: now, eventLines: r.events.lines, finishedAt,
+        source: 'run', dir, goal: r.plan === null ? null : shortTitle(r.plan), loadedAt: now, eventLines: r.events.lines, finishedAt, own: null, pinned: false,
         crews: run.crews.map(c => { const v = crewView(c, r.verdicts.get(c.slug) ?? null, r.plan?.goals ?? []); return done ? { ...v, stuck: null } : v }),
         needs: r.needs, decisions: r.decisions,
         adrs: ownedAdrs(r.adrs ?? [], r.adrDir, r.plan?.crews.flatMap(c => c.owns) ?? []), diagrams: r.diagrams ?? [], error: null,
@@ -807,7 +862,7 @@ export async function fixtureView(fs: Fs, file: string, now: number): Promise<Fl
     return { run: String(d.run ?? ''), time, text: cleanDecision(what.trim()), why: cleanDecision(why.trim()) }
   })
   return {
-    source: 'fixture', dir: file, goal: typeof run.goal === 'string' ? shortTitle({ goal: run.goal, goals: [] }) : null, loadedAt: now, eventLines: 0, finishedAt,
+    source: 'fixture', dir: file, goal: typeof run.goal === 'string' ? shortTitle({ goal: run.goal, goals: [] }) : null, loadedAt: now, eventLines: 0, finishedAt, own: null, pinned: true,
     crews: (run.crews ?? []).map((c: Crew) => crewView({ ...c, projectManager: c.projectManager ?? null, members: c.members ?? [] })),
     needs, decisions, adrs: snap.adrs ?? [],
     diagrams: typeof snap.design?.architecture === 'string' ? diagramsOf(snap.design.architecture) : [],

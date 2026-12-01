@@ -9,7 +9,7 @@ export const TEXT = {
     crews: 'Crews', move: 'Your move', decisions: 'Decisions', adrs: 'ADRs', design: 'Design',
     withCount: (label: string, n: number) => `${label} (${n})`,
   },
-  band: { name: 'ankur', noGoal: '(no goal)', floor: 'Floor', planning: 'planning', allMerged: (n: number) => `all ${n} merged`, lastFinished: (date: string) => `last run finished ${date}` },
+  band: { name: 'ankur', noGoal: '(no goal)', floor: 'Floor', planning: 'planning', live: 'live run', allMerged: (n: number) => `all ${n} merged`, lastFinished: (date: string) => `last run finished ${date}` },
   running: 'running',
   stuck: 'stuck',
   needYou: 'need you',
@@ -26,6 +26,8 @@ export const TEXT = {
   reading: 'Reading the run…',
   openAgain: 'Open it again with /floor <run dir> once the file is back.',
   finished: (date: string) => `finished ${date}`,
+  // the pane's line when it shows the repo's live run and this session's own run is over
+  yourRunFinished: (date: string) => `your run finished ${date}`,
   toast: { filled: 'Line put in your prompt box' },
   // The action preview. A message is a bold head and a plain tail. A line is only ever put in the prompt box, never sent.
   preview: {

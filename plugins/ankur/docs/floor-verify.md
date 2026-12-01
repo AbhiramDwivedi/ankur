@@ -52,6 +52,11 @@ The floor starts only in sessions the engine marks interactive (a person at the 
 14. In the Claude desktop app, open a session in this repository with the ankur plugin installed.
     You should see: the band above the prompt, and `/floor` opens the pane.
 
+15. Start a session in a repository whose own run for that session has finished (or has no plan yet), and approve a plan for a second run in another session of the same repository.
+    You should see: within 6 seconds the band shows `live run` and the second run's goal and counts, with `finished <date>` for your own run, and `/floor` says `your run finished <date>`. It never shows `all N merged` for the finished run. When no other run is live, the band reads `last run finished <date>`. A run that was last written over 24 hours ago is not followed, and `/floor <run dir>` stays on the run you typed.
+    To see the pane inline above the prompt rather than docked, start Claude Code with `CLAUDE_CODE_NO_FLICKER=0`, the main-screen switch. Your `"tui": "fullscreen"` setting docks the pane beside the transcript, at about 45% of the terminal width.
+    The `floor-captures` command takes the three docked captures the land and finish gate needs, and three optional ones that the gate does not ask for: `inline-120.txt` and `inline-200.txt`, taken with `CLAUDE_CODE_NO_FLICKER=0` (the main screen) at 120 and 200 columns, and `session-120.txt`, a fresh session whose own ankur folder holds a finished run while a second folder holds a live run. In `session-120.txt` you should see the live run's goal on the band and in `/floor`, `finished <date>` in both, and no `all N merged` line.
+
 ## Actions in Your move
 
 Tests already cover the action flow's logic, so you do not check these by hand:

@@ -22,7 +22,10 @@ export const refuse = (body: Record<string, unknown>): CliError => new CliError(
 export type Flags = Record<string, string | boolean | string[]>
 export type Obj = Record<string, any>
 
-export const flat = (p: string): string => String(p).replace(/\\/g, '/')
+// One bash word for a value printed in a command the client runs: left bare when it holds only safe characters, else
+// single-quoted with each single quote written '\''. (audit-checks' own `shq` instead refuses a quote, so it stays apart.)
+export const shellWord = (v: string): string => /^[A-Za-z0-9._\/:@%+=,-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`
+export const flat =(p: string): string => String(p).replace(/\\/g, '/')
 
 export const str = (f: Flags, key: string): string | undefined => {
   const v = f[key]

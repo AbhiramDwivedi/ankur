@@ -349,9 +349,13 @@ function finishRun(f: Flags, held: Map<string, string>): Obj {
   let results: Obj[] | undefined
   if (resultPath !== undefined) {
     const v = readJson(flat(resultPath))
-    if (!Array.isArray(v)) throw usage('--result must hold the JSON array stage.js returned')
-    results = v.filter(isObj)
+    // the bare array stage.js returned, or the Workflow task output object whose `result` is that array
+    const arr = Array.isArray(v) ? v : isObj(v) && Array.isArray(v.result) ? v.result : undefined
+    if (arr === undefined) throw usage('--result must hold the JSON array stage.js returned, or the Workflow task output object whose result is that array')
+    results = arr.filter(isObj)
   }
+  // a --result merge needs the run it came from; a retro-only finish (no --result) still reads an empty dir as no transcripts
+  if (results !== undefined && !existsSync(`${tdir}/journal.jsonl`)) throw usage(`--transcript ${tdir} holds no Workflow run: it has no journal.jsonl`)
   const plan = loadPlan(dir)
   // The run's roles table, ankur.json roles laid on, so the ux audit names the mapped ux agentType
   const roles = rolesWithTypes(PLUGIN, [], configOf(repo).roles)
@@ -370,11 +374,23 @@ function finishRun(f: Flags, held: Map<string, string>): Obj {
   const inRun = factoryCrews.filter((c) => wfRun.agents.some((a) => parseLabel(a.label)?.slug === c.slug))
   const out = { merged: [] as string[], rework: [] as Obj[], blocked: [] as Obj[], refused: [] as Obj[], audit: [] as Obj[], incomplete: [] as string[], stopped: [] as Obj[], leftWorktrees: [] as Obj[], warnings: [] as string[], after: [] as { slug: string; r: AfterLanding }[] }
   out.refused.push(...liveFinisher)
+  // the new knowledge-lint failures each merged crew's result carries (never the predating ones); informational only
+  const lintOf = (): Obj => {
+    const byCrew: Obj = {}
+    for (const slug of out.merged) {
+      const kl = results?.find((r) => r.slug === slug)?.knowledgeLint
+      const fails = isObj(kl) && Array.isArray(kl.failures) ? kl.failures.filter(isObj) : []
+      if (fails.length > 0) byCrew[slug] = fails.map((x) => ({ check: x.check, path: x.path, message: x.message }))
+    }
+    return byCrew
+  }
   const finishWith = (): Obj => {
+    const lint = lintOf()
     const body = {
       merged: out.merged, rework: out.rework, blocked: out.blocked, refused: out.refused, audit: out.audit, incomplete: out.incomplete, stopped: out.stopped,
       ...(out.leftWorktrees.length > 0 ? { leftWorktrees: out.leftWorktrees } : {}), ...(out.warnings.length > 0 ? { warnings: out.warnings } : {}),
       ...(out.after.length > 0 ? { acceptanceAfterLanding: afterLandingOf(out.after) } : {}),
+      ...(Object.keys(lint).length > 0 ? { knowledgeLint: lint } : {}),
     }
     if (out.refused.length > 0 || out.rework.length > 0 || out.blocked.length > 0 || out.audit.length > 0) throw refuse(body)
     return body

@@ -8,7 +8,7 @@ import type { On } from 'claude-code'
 import type { FloorView, Tab } from './types.ts'
 import type { FillView } from '../../types/index.d.ts'
 import { CHECK_MS, crewFill, inspected, openFill, readItem, refusedBy, stuckActions, type Verb } from './actions.ts'
-import { createLoader, emptyView, fixtureView, newestRunDir, slash, type Fs } from './load.ts'
+import { createDiscovery, createLoader, emptyView, fixtureView, slash, type Fs } from './load.ts'
 import { band, glance, pane } from './view.tsx'
 import { bandColumns } from './view/band.tsx'
 import { PREVIEW_KEY, scrollStep } from './style.ts'
@@ -22,7 +22,7 @@ const POLL_MS = 5000
 // the wait that puts the preview's scroll after the draw that holds it
 const REVEAL_MS = 30
 
-const view = atom({ plugin: 'ankur', key: 'view' } as const, emptyView(), { shape: 'view-2' })
+const view = atom({ plugin: 'ankur', key: 'view' } as const, emptyView(), { shape: 'view-3' })
 const tab = atom({ plugin: 'ankur', key: 'tab' } as const, 'crews' as Tab, { shape: 'tab-1' })
 const expanded = atom({ plugin: 'ankur', key: 'expanded' } as const, null as string | null, { shape: 'exp-1' })
 const showDone = atom({ plugin: 'ankur', key: 'showDone' } as const, false, { shape: 'done-1' })
@@ -153,7 +153,11 @@ async function act($: any, line: string): Promise<void> {
 // Every hook of the floor, in order.
 export function setupFloor(on: On): void {
   const loader = createLoader()
-  let target: { kind: 'run' | 'fixture'; path: string } | null = null
+  const discovery = createDiscovery()
+  // `pinned`: the person typed the target, so the floor never moves it; else each poll re-chooses (the own run, or the repo's live run)
+  let target: { kind: 'run' | 'fixture'; path: string; pinned: boolean } | null = null
+  let own: { dir: string; finishedAt: string } | null = null
+  let session: string | undefined
   let busy = false
   let lastJson = ''
   let cwd = '.'
@@ -166,10 +170,15 @@ export function setupFloor(on: On): void {
     busy = true
     let next: FloorView
     try {
+      if (target === null || !target.pinned) {
+        const got = await discovery.pick(fs, cwd, session, now)
+        own = got.own
+        if (got.dir !== null) target = { kind: 'run', path: got.dir, pinned: false }
+      } else own = null
       // no run to read: the read still happened, so the pane says so and no longer says it is reading
       next = target === null ? emptyView(null, now) : target.kind === 'fixture'
         ? await fixtureView(fs, target.path, now)
-        : await loader.poll(fs, target.path, now)
+        : { ...(await loader.poll(fs, target.path, now)), own, pinned: target.pinned }
     } catch (err) {
       next = emptyView(TEXT.readFailed(target!.path, String((err as Error)?.message ?? err)), now)
     } finally {
@@ -195,11 +204,11 @@ export function setupFloor(on: On): void {
       cwd = e.cwd
       const fs = fsOf($)
       // after a hot reload the module starts over; the view atom still names what it showed
+      session = await sessionIdOf($)
       const kept = await read($, view)
-      if (kept.source !== 'none' && kept.dir !== null) target = { kind: kept.source, path: kept.dir }
-      else {
-        const dir = await newestRunDir(fs, e.cwd, await sessionIdOf($))
-        if (dir !== null) target = { kind: 'run', path: dir }
+      // a kept view that was typed (or a fixture) stays; one the floor chose is chosen again, a view-2 view from 0.45 included
+      if (kept.source !== 'none' && kept.dir !== null && (kept.pinned === true || kept.source === 'fixture')) {
+        target = { kind: kept.source, path: kept.dir, pinned: true }
       }
       const first = await refresh(fs, await $.clock.now())
       if (first !== null) await update($, view, () => first)
@@ -216,12 +225,9 @@ export function setupFloor(on: On): void {
   on('command.run', { command: 'floor' }, async ($, e) => {
     const fs = fsOf($)
     const args = e.args.trim().split(/\s+/).filter(Boolean)
-    if (args[0] === 'fixture' && args[1]) target = { kind: 'fixture', path: slash(args[1]) }
-    else if (args[0]) target = { kind: 'run', path: slash(args[0]).replace(/(.)\/+$/, '$1') }
-    else if (target === null) {
-      const dir = await newestRunDir(fs, cwd, await sessionIdOf($))
-      if (dir !== null) target = { kind: 'run', path: dir }
-    }
+    if (args[0] === 'fixture' && args[1]) target = { kind: 'fixture', path: slash(args[1]), pinned: true }
+    else if (args[0]) target = { kind: 'run', path: slash(args[0]).replace(/(.)\/+$/, '$1'), pinned: true }
+    else session = (await sessionIdOf($)) ?? session
     lastJson = ''
     const got = await refresh(fs, await $.clock.now())
     if (got !== null) await update($, view, () => got)

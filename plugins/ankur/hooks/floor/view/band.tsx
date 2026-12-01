@@ -40,14 +40,17 @@ export function band(el: El, v: FloorView, onOpen: () => void, columns: number, 
         ]),
     ...(n.stuck > 0 ? [{ key: 'stuck', text: `${n.stuck} ${TEXT.stuck}`, tone: TONE.attention, bold: true }] : []),
     ...(n.needs > 0 ? [{ key: 'need', text: `${n.needs} ${TEXT.needYou}`, tone: TONE.attention }] : []),
+    // the run being shown is not this session's: its own run is over, and the band says when
+    ...(v.own != null ? [{ key: 'own', text: TEXT.finished(v.own.finishedAt.slice(0, 10)) }] : []),
   ]
+  const mark = v.own != null ? TEXT.band.live : null
   const floorCells = cells(TEXT.band.floor) + WIDTH.KEY_PREFIX
   // Parts give way in a set order when the rest overruns the line: the goal, then the timeline, the name, the running count and the stuck count.
   // The need-you count and the Floor key stay, so the band never wraps.
   let shown = tail
   let showName = true
-  const fixedOf = () => [...(showName ? [TEXT.band.name] : []), ...shown.map(t => t.text)].reduce((a, t) => a + cells(t), floorCells)
-    + WIDTH.BAND_GAP * (shown.length + (showName ? 1 : 0))
+  const fixedOf = () => [...(showName ? [TEXT.band.name] : []), ...(mark === null ? [] : [mark]), ...shown.map(t => t.text)].reduce((a, t) => a + cells(t), floorCells)
+    + WIDTH.BAND_GAP * (shown.length + (showName ? 1 : 0) + (mark === null ? 0 : 1))
   const fits = () => fixedOf() + WIDTH.BAND_SLACK <= columns
   const dropPart = (...keys: string[]) => { if (fixedOf() > columns) shown = shown.filter(t => !keys.includes(t.key)) }
   if (!fits()) shown = shown.filter(t => t.key !== 'timeline')
@@ -60,6 +63,7 @@ export function band(el: El, v: FloorView, onOpen: () => void, columns: number, 
   return (
     <Box flexDirection="row" gap={WIDTH.BAND_GAP}>
       {showName && <Box flexShrink={0}><Text bold>{TEXT.band.name}</Text></Box>}
+      {mark !== null && <Box flexShrink={0}><Text bold color={TONE.done}>{mark}</Text></Box>}
       {goal !== null && <Text dimColor wrap="truncate-end">{goal}</Text>}
       {shown.map(t => <Box key={t.key} flexShrink={0}><Text color={t.tone} bold={t.bold}>{t.text}</Text></Box>)}
       <Box flexShrink={0}><Button key={floorKey} plain hotkey={HOTKEY.band.floor} onPress={onOpen}>{TEXT.band.floor}</Button></Box>

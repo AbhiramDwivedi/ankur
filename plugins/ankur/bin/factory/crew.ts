@@ -166,36 +166,42 @@ export function cmdOwnsExtend(f: Flags): Obj {
   appendDecision(dir, `${slug} owns extended by ${glob.replace(/\s+/g, ' ').replace(/\|/g, '/').trim()} | ${reason}`)
   return done
 }
-export function cmdOwnsCheck(f: Flags): Obj {
-  const c = crewCtx(f)
+// path.matchesGlob's `**` skips dot segments; an owned `**` covers them.
+function owned(file: string, g: string): boolean {
+  file = file.replace(/\\/g, '/')
+  g = g.replace(/\\/g, '/')
+  if (g.endsWith('/')) g += '**' // a bare directory entry means dir/**
+  if (path.matchesGlob(file, g)) return true
+  const i = g.indexOf('**')
+  if (i === -1) return false
+  const head = g.slice(0, i)
+  if (!head.endsWith('/') && head !== '') return false
+  const tail = g.slice(i + 2)
+  if (tail === '' || tail === '/') return file.startsWith(head) && file.length > head.length
+  // `**/rest`: any depth under head, then rest matched on the remaining segments
+  const rest = tail.replace(/^\//, '')
+  const under = file.slice(head.length)
+  if (!file.startsWith(head)) return false
+  const segs = under.split('/')
+  for (let k = 0; k < segs.length; k++) if (path.matchesGlob(segs.slice(k).join('/'), rest)) return true
+  return false
+}
+// The crew's changed files outside its owns, computed the way owns-check does and writing nothing: `outside` is what the check
+// refuses (or auto-joins), `exempt` the doc files the exemption let through.
+export function ownsOutside(c: { dir: string; repo: string; slug: string; wt: string; target: string }): { outside: string[]; exempt: string[] } {
   const crew = loadPlan(c.dir).crews.find((x: Obj) => isObj(x) && x.slug === c.slug)
   if (crew === undefined) throw usage(`no crew ${c.slug} in the plan`)
   const owns: string[] = Array.isArray(crew.owns) ? crew.owns.filter((g: unknown) => typeof g === 'string') : []
   const files = gitOrFail(c.wt, ['-c', 'core.quotepath=off', 'diff', '--no-renames', '--name-only', `${baseOf(c.wt, c.target)}...HEAD`]).split('\n').filter(Boolean)
-  // path.matchesGlob's `**` skips dot segments; an owned `**` covers them.
-  const owned = (file: string, g: string): boolean => {
-    file = file.replace(/\\/g, '/')
-    g = g.replace(/\\/g, '/')
-    if (g.endsWith('/')) g += '**' // a bare directory entry means dir/**
-    if (path.matchesGlob(file, g)) return true
-    const i = g.indexOf('**')
-    if (i === -1) return false
-    const head = g.slice(0, i)
-    if (!head.endsWith('/') && head !== '') return false
-    const tail = g.slice(i + 2)
-    if (tail === '' || tail === '/') return file.startsWith(head) && file.length > head.length
-    // `**/rest`: any depth under head, then rest matched on the remaining segments
-    const rest = tail.replace(/^\//, '')
-    const under = file.slice(head.length)
-    if (!file.startsWith(head)) return false
-    const segs = under.split('/')
-    for (let k = 0; k < segs.length; k++) if (path.matchesGlob(segs.slice(k).join('/'), rest)) return true
-    return false
-  }
   const allowed = knowledgeDocs(c)
   const outside = files.filter((file) => !owns.some((g) => owned(file, g)) && !allowed.has(file))
   // the files the exemption let through: changed, outside the crew's owns, and exempt (sorted, so the report is stable)
   const exempt = files.filter((file) => !owns.some((g) => owned(file, g)) && allowed.has(file)).sort()
+  return { outside, exempt }
+}
+export function cmdOwnsCheck(f: Flags): Obj {
+  const c = crewCtx(f)
+  const { outside, exempt } = ownsOutside(c)
   if (outside.length === 0) return { ok: true, exempt } // `joined` is reported only when the check joined a file
   // The auto-join. Ordering, kept minimal: the join runs only after `outside` is computed and only when EVERY file in it can join,
   // so a check that would refuse for any other file (a product file, a modified file, a file another crew owns) refuses
