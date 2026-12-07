@@ -26,6 +26,15 @@ Without the claude-ops marketplace, ankur fails to load. To fix it, run `claude 
 
 Then run `/ankur:run <goal>`. The first run writes your project's architecture doc if it has none.
 
+## Status: alpha
+
+Ankur is in alpha. The engine works from the Claude Code CLI. The floor (the band above the prompt and the `/floor` pane) is a work in progress. Planned next:
+
+1. Make the floor look good in Claude Code.
+2. Tune the prompts and test more, including the items under [Limitations](#limitations) that haven't run live.
+3. Run on other harnesses: agy, Codex and Cursor.
+4. Run through the API, without an interactive harness.
+
 ## Why use it
 
 Each row is a failure that shows up on long agent work, and the part of Ankur that stops it.

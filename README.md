@@ -6,6 +6,17 @@ A Claude Code plugin that grows a project-specific software factory, then uses i
 
 The name is Sanskrit: ankur (अंकुर) means "sprout".
 
+## Status: alpha
+
+ankur is in alpha. The engine works: you can install the plugin and run goals from the Claude Code CLI with `/ankur:run`. The floor (the band and `/floor` pane that show a run inside Claude Code) is a work in progress, so expect rough edges in how it looks and what it shows.
+
+### Future enhancements
+
+1. **Make it look good in Claude Code.** Polish the floor's band and pane so a run reads well beside the chat.
+2. **Prompt tuning and more testing.** Tune the agents' prompts against real runs, and test the paths that haven't yet run live.
+3. **Run on other harnesses.** Run ankur on agy, Codex and Cursor as well as Claude Code.
+4. **Run through the API.** Run ankur against the API directly, without an interactive harness.
+
 ## Install
 
 There are two ways in. Option 1 is the plugin alone. Option 2 adds the ankur UI, which runs on top of the plugin. Run each command on its own line, in any shell on macOS, Linux or Windows.
