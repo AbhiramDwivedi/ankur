@@ -4,7 +4,9 @@
 
 A Claude Code plugin that grows a project-specific software factory, then uses it to ship production-grade code. It builds the agents, skills, architecture doc, ADRs and quality gates the project needs, then uses them to build goals in parallel crews, each in its own worktree, checked by tests and a QC engineer.
 
-The name is Sanskrit: ankur (अंकुर) means "sprout".
+## What the name means
+
+Ankur (अंकुर) is Sanskrit for "sprout". A sprout starts small and grows into a plant shaped by its own soil, and ankur grows the same way inside each project. It starts small, with nothing tied to one stack or domain, and that is why it works across domains. Every domain and every project needs its own way of building software, so ankur grows into the one that fits yours: your business domain, your codebase and your conventions. `/ankur:init` plants it with your architecture doc, your ADRs and agents for your stack, and after every run the retro proposes changes to your config from what the run learned, so it keeps growing with the project.
 
 ## Why ankur beats a plain Claude Code session
 
