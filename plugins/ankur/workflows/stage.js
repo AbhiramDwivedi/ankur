@@ -381,7 +381,7 @@ const seededLearned = (list) =>
     .map((i) => ({ kind: i.kind, text: i.text.trim(), source: typeof i.source === 'string' ? i.source : '', ...(typeof i.target === 'string' && i.target.trim() ? { target: i.target.trim() } : {}), task: typeof i.task === 'string' && i.task ? i.task : 'earlier run', member: typeof i.member === 'string' && i.member ? i.member : 'earlier run' }))
 
 function makeCrew(entry) {
-  return { e: entry, slug: entry.slug, step: 'red', counters: {}, fails: 0, head: null, proofs: [], stressTest: null, deferred: Array.isArray(entry.deferred) ? entry.deferred : [], lock: Promise.resolve(), halted: null, direction: directionOf(entry), uxReview: null, greenOut: '', learned: seededLearned(entry.learned), fallbacks: [], decisions: [], asked: new Set(), calls: {}, checkpointed: false, sourceChanges: [], lint: null, lintHead: null, static: null, stepEnds: [] }
+  return { e: entry, slug: entry.slug, step: 'red', counters: {}, fails: 0, uxFails: 0, head: null, proofs: [], stressTest: null, deferred: Array.isArray(entry.deferred) ? entry.deferred : [], lock: Promise.resolve(), halted: null, direction: directionOf(entry), uxReview: null, greenOut: '', learned: seededLearned(entry.learned), fallbacks: [], decisions: [], asked: new Set(), calls: {}, checkpointed: false, sourceChanges: [], lint: null, lintHead: null, static: null, stepEnds: [] }
 }
 
 // stage.js has no clock: finish reads the time a step ended from the transcript of the last agent that returned while the crew was at it.
@@ -586,6 +586,13 @@ async function reap(crew) {
 }
 
 const spendOf = (crew) => crew.e.spent + crew.fails
+// UX reworks have their own allowance (0.47.0): a REWORK no longer uses up the QC fix round
+const UX_ALLOWANCE = Number.isInteger(F.uxAllowance) && F.uxAllowance >= 0 ? F.uxAllowance : 1
+const uxSpendOf = (crew) => (Number.isInteger(crew.e.uxSpent) ? crew.e.uxSpent : 0) + crew.uxFails
+function uxAllowanceStop(crew, findings) {
+  const head = `BLOCKED: UX rework allowance spent: ${crew.slug}, UX spend ${uxSpendOf(crew)}, uxAllowance ${UX_ALLOWANCE}`
+  return new Stop('BLOCKED', findings ? `${head}\n${findings}` : head, 'ux-review')
+}
 
 function allowanceStop(crew, at, findings) {
   const head = `BLOCKED: rework allowance spent: ${crew.slug}, spend ${spendOf(crew)}, reworkAllowance ${F.reworkAllowance}`
@@ -3302,17 +3309,17 @@ async function runUxReview(crew, previous) {
   throw new Stop('BLOCKED', `no verdict from two UX reviews:\n${text || 'no result'}`, 'ux-review')
 }
 
-// after green, before the stress test, scope and QC: a REWORK costs one rework unit, as a QC FAIL does
+// after green, before the stress test, scope and QC: a REWORK costs one unit of the crew's UX allowance (uxAllowance, 0.47.0), never of its QC rework allowance
 async function uxReview(crew) {
   let previous = null
   for (;;) {
     crew.step = 'ux-review'
-    guardAllowance(crew, 'ux-review')
+    if (uxSpendOf(crew) > UX_ALLOWANCE) throw uxAllowanceStop(crew)
     const rv = await runUxReview(crew, previous)
     crew.uxReview = rv
     if (rv.verdict === 'PASS') return
-    crew.fails++
-    if (spendOf(crew) > F.reworkAllowance) throw allowanceStop(crew, 'ux-review', rv.text)
+    crew.uxFails++
+    if (uxSpendOf(crew) > UX_ALLOWANCE) throw uxAllowanceStop(crew, rv.text)
     // the header reaches the builder and the tester alike (fixFindings), so the live reproduction and the rulings ride in it
     const header = [
       'The UX review asked for rework. Before you change anything, reproduce each finding live at the size the review names (a tmux capture of the screen at that width and height, or the review\'s own screenshot method). Reproduce it again the same way after the fix, and put the before and the after captures in your proof.',

@@ -90,6 +90,12 @@
       "default": 1,
       "minimum": 0
     },
+    "uxAllowance": {
+      "description": "How many UX fix rounds a crew may run after UX: REWORK reviews in one run, kept apart from reworkAllowance so a UX rework never uses up the QC fix round. Default 1.",
+      "type": "integer",
+      "default": 1,
+      "minimum": 0
+    },
     "maxParallelCrews": {
       "description": "The most crews running at once. Default 4.",
       "type": "integer",
