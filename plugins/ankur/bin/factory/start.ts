@@ -18,7 +18,7 @@ import { escalate, verifiedItems } from '../inbox.ts'
 import { buildPersonas } from './personas.ts'
 import { admission, heldOnBusy } from './admit.ts'
 import { excludeScratch } from './retire.ts'
-import { crewRunsOf, directionOf, eventsOf, factorySpawned, firstLine, isLive, labelFromOf, promptTask, runOf, runsNextTo, spentOf } from './runs.ts'
+import { crewRunsOf, directionOf, eventsOf, factorySpawned, firstLine, isLive, labelFromOf, promptTask, runOf, runsNextTo, spentOf, uxSpentOf } from './runs.ts'
 import type { RunAgent, WfRun } from './runs.ts'
 import { archPath, baseOf, crewBranch as crewBranchOf, crewWorktree, gitOrFail, intOr, PLUGIN, repoOf, run, startDirOf } from './cli.ts'
 import { loadPlan, patchPlan } from './plan-file.ts'
@@ -183,7 +183,7 @@ function crewEntry(c: StartCtx, crew: Obj, wt: string, extra: { resume: string |
     highImpact: (sections['High-impact paths'] ?? '').split('\n').map((l) => l.replace(/^\s*[-*]\s*/, '').replace(/`/g, '').trim()).filter((l) => l !== '' && !/^none\.?$/i.test(l)),
     stressTest: /^(yes|true)\b/i.test(sections['Stress test'] ?? '') || profile?.stressTest === true, ...(has('Approved scope') ? {} : { scope: '' }), worktree: wt, branch: crewBranchOf(c.repo, slug),
     base: baseOf(wt, c.settings.target), head: gitOrFail(c.repo, ['rev-parse', `refs/heads/${crewBranchOf(c.repo, slug)}`]), architecture: c.arch, adrs: c.adrs, resume: extra.resume, tasks: extra.tasks ?? [], done: extra.done ?? [], answers: extra.answers ?? [], prior: extra.prior ?? [],
-    spent: spentOf(c.dir, slug), labelFrom: mergeLabelFrom(labelFromOf(c.dir, slug), extra.runLabels ?? {}),
+    spent: spentOf(c.dir, slug), uxSpent: uxSpentOf(c.dir, slug), labelFrom: mergeLabelFrom(labelFromOf(c.dir, slug), extra.runLabels ?? {}),
     ux, livePage, direction: directionOf(c.dir, slug), members,
   }
 }
@@ -241,7 +241,7 @@ function stageOut(c: StartCtx, entries: Obj[], projectManagers: Obj[], refused: 
   const warnings = [...stressWarnings(c, [...entries, ...projectManagers].map((e) => String(e.slug)), w), ...roleWarnings(c, entries, w, found.personas), ...memberWarnings(c, entries), ...found.warnings, ...draftQuestions(c, found.personas, entries)]
   saveWarned(c.dir, w)
   return {
-    ankur: { kind: 'stage', platform: process.platform, dir: c.dir, repo: c.repo, plugin: PLUGIN, target: c.settings.target, reworkAllowance: intOr(c.plan.reworkAllowance, 1, 0), roles: c.roles, personas: withoutDraftFiles(found.personas), ...docKeysOf(c.repo), ...knowledgeArgsOf(c.repo, true), staticChecks: staticConfigured(c.repo), scriptPath: c.scriptPath, crews: entries, ...(typeof c.plan.approvedAt === 'string' ? { approvedAt: c.plan.approvedAt } : {}) },
+    ankur: { kind: 'stage', platform: process.platform, dir: c.dir, repo: c.repo, plugin: PLUGIN, target: c.settings.target, reworkAllowance: intOr(c.plan.reworkAllowance, 1, 0), uxAllowance: intOr(configOf(c.repo).uxAllowance, 1, 0), roles: c.roles, personas: withoutDraftFiles(found.personas), ...docKeysOf(c.repo), ...knowledgeArgsOf(c.repo, true), staticChecks: staticConfigured(c.repo), scriptPath: c.scriptPath, crews: entries, ...(typeof c.plan.approvedAt === 'string' ? { approvedAt: c.plan.approvedAt } : {}) },
     held, projectManagers, ...(direct.length > 0 ? { direct } : {}), refused, stale, unfinished, warnings,
   }
 }

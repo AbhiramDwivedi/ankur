@@ -30,6 +30,8 @@ const KINDS: Record<string, { by: 'client' | 'any'; blocking: boolean; evidence?
   'long-term-cost': { by: 'client', blocking: true, text: { risk: 'A choice that costs more to keep or undo later', onYes: 'The crew keeps the choice and goes on', onNo: 'The crew picks another approach' } },
   budget: { by: 'client', blocking: true, text: { risk: 'The run has spent its spend limit, and going on adds to the bill', onYes: 'The run goes on with the allowance you add: type raise <usd> with the amount in dollars', onNo: 'The run stays stopped at its limit' } },
   'allowance-spent': { by: 'any', blocking: true, evidence: true },
+  // a re-plan past the PM's one (runs.ts PM_REPLANS): each approval honours one more re-plan line of the crew (0.47.0)
+  replan: { by: 'client', blocking: true, text: { risk: 'The crew failed QC again after its one re-plan, so another re-plan spends more agents on the same work', onYes: 'The crew is re-planned once more and gets a fresh rework count', onNo: 'The crew stays stopped; drop it or change its scope' } },
   'doctor-bundle': { by: 'client', blocking: true, text: { risk: 'A set of setup changes to your project files', onYes: 'The changes are applied to the project', onNo: 'Your project files stay as they are' } },
   blocked: { by: 'any', blocking: true },
   'stall-unrecovered': { by: 'any', blocking: true },
@@ -855,6 +857,18 @@ export function blockingFor(repo: string, session: string, slug: string): string
   const ids: string[] = []
   for (const [id, it] of verifiedItems(repo)) if (it.resolve === null && it.held.has(key)) ids.push(id)
   return ids
+}
+
+/** How many `replan` items naming crew `slug` the client approved for the session `session` (0.47.0): each lets one more logged
+ * re-plan of the crew start a fresh rework count. Only a resolve verifiedItems counts (a client row needs its proof). */
+export function replanApprovals(repo: string, session: string, slug: string): number {
+  let n = 0
+  for (const it of verifiedItems(repo).values()) {
+    const r = it.resolve
+    if (r === null || it.open.kind !== 'replan' || r.decision !== 'approve' || r.by !== 'client') continue
+    if (it.open.session === session && it.crews.includes(slug)) n++
+  }
+  return n
 }
 
 /** The raises of the approved budget resolves of `session`: [{ref, raiseUsd}]. The session is the one the ref names (budget:<open-session>:...), whichever session resolved it. */

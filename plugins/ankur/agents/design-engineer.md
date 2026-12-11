@@ -26,7 +26,7 @@ Work from what you know and what's in the repo. Fetch only when you need a speci
 
 ## Read the config
 
-`.claude/ankur.json` names the architecture doc (`architecture`) and ADR directory (`adr`), and may set `maxParallelCrews` (default 4) and `reworkAllowance` (default 2).
+`.claude/ankur.json` names the architecture doc (`architecture`) and ADR directory (`adr`), and may set `maxParallelCrews` (default 4) and `reworkAllowance` (default 1).
 
 ## Load the clarity skill
 
