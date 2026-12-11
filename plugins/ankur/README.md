@@ -105,8 +105,9 @@ Each role is started by the one above it.
   - **PM** (main session): plans the run, logs every decision and merges what passes.
     - **Design engineer** (Opus): drafts the plan against your architecture doc and ADRs, and amends it when new work arrives.
     - **Checking engineer** (Opus, read-only): started only for a worth review, a plan with a `change` or `design` verdict or `client` approval, and an unattended run's gate. It recommends and the PM decides.
-    - **Project manager** (one per crew): splits the crew's work into member tasks and merges the members' branches.
-      - **Members** (Sonnet): test-writer first, then builder, writer, commissioning engineer.
+    - **Resource monitor** (Haiku, read-only): started only when a crew is held for lack of memory, never on a timer. It reads the machine's free memory, load and swap and recommends how many crews to run at once; the PM decides.
+    - **Project manager** (Opus, one per crew): splits the crew's work into member tasks and merges the members' branches.
+      - **Members** (Sonnet, except the Opus writer): test-writer first, then builder, writer, commissioning engineer.
       - **QC engineer** (Opus, read-only): rules PASS or FAIL from proof, never from the builder's reasoning.
       - **Stress engineer** (Opus): tries once to break high-risk work in its own worktree. It runs when the plan flags the crew or its owned paths hold auth, money, a data migration, deletion of stored data, CI or deploy config, or a lockfile.
 
@@ -127,6 +128,8 @@ A crew of one or two members can run with no project manager and no stress test.
 ## What it costs
 
 A crew is several agents and a QC engineer, so a small fix costs more and takes longer than doing it yourself. For a one-line fix, use plain Claude Code. Ankur pays off when the goal spans several modules, or when you want proof, not a model's word, that the work is done.
+
+`factory cost` turns a run's tokens into dollars with the `pricing` key, and the `budget` key caps spend per run, crew, session and work type. Both are in the table under [Set up the project](#set-up-the-project). The caps are in dollars, so they don't track a Claude subscription's usage window.
 
 The tests prove the rules are written into the prompts and enforced by hooks where hooks can see them, not that every agent always follows them. That is why the QC engineer reads proof and the retro counts what actually happened. [Limitations](#limitations) lists what hasn't been seen in a live run.
 
@@ -213,6 +216,8 @@ Every key but `architecture` and `adr` is optional, and leaving a 0.4.0 key out 
 | `runEndRetro` | unset: the `due` rule | `pm` or `off`. At every run end the scripted retro counts run. Unset, `retro/cli.ts due` decides: the retro judges and triage start once `fullRetroEvery` runs have finished since the last full retro, or when one of them holds a `RECURRED:` line, and they read every one of those runs. With `pm` the PM decides from stated triggers whether to start the retro judges and triage, and logs the call with its evidence. With `off` only the scripted counts run. The fix goal waits for `/ankur:retro` or your yes either way, and `/ankur:retro` always runs the full retro. `ankur init` offers this key. |
 | `fullRetroEvery` | `5` | An integer of 1 or more: how many runs must finish since the last full retro before the next full retro starts at run end. Read only when `runEndRetro` is unset. Unlike other keys, a bad value is not treated as unset: `retro/cli.ts due` stops with exit code 2. `ankur init` offers this key. |
 | `promptOverrides` | none | Per role (`project-manager`, `qc-engineer`, `checking-engineer`, `writer`, `commissioning-engineer`, `design-engineer`), a file directly under `.claude/ankur/prompts/`, such as `.claude/ankur/prompts/qc-engineer.md`. |
+| `pricing` | none: ankur writes no price | USD per million tokens, by model-id prefix; the longest matching prefix applies. `factory cost` prices a run's tokens with it. A model with no entry shows as unpriced, never as $0. |
+| `budget` | none: no cap | Spend caps in USD: `runUsd`, `crewUsd`, `sessionUsd`, and `workTypes.<type>.crewUsd` for a tighter cap on one work type. `admit` and `start` check the run and crew caps before each member starts, so a crew can go over by one member's spend; `sessionUsd` is checked at every start. A crew at a cap is held with a `budget` inbox item, and one typed raise lifts the hold. Planning spend counts only against `sessionUsd`. Give every model the run uses a `pricing` entry: spend that can't be priced holds the crew. |
 
 The skills read the file the same way, report each problem to you once, and never treat one as fatal. They ignore a key the schema doesn't declare and treat a rejected value as unset, so its default applies. A bad entry in `roles` or `promptOverrides` unsets only that entry. `deploy` fails closed: any error at or inside it, an undeclared key included, unsets the whole key, and a missing or non-boolean `production` is never read as `false`.
 

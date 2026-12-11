@@ -17,6 +17,33 @@ ankur is in alpha. The engine works: you can install the plugin and run goals fr
 3. **Run on other harnesses.** Run ankur on agy, Codex and Cursor as well as Claude Code.
 4. **Run through the API.** Run ankur against the API directly, without an interactive harness.
 
+## How a run works
+
+You give your Claude Code session a goal with `/ankur:run`. That session becomes the program manager (PM): it sizes the goal, asks you only what the repo can't answer, and logs every decision it makes.
+
+1. **Plan.** A design engineer splits the goal into crews and stages against your architecture doc and ADRs, and runs each crew's acceptance test once to prove it works. A plan that changes the design waits for your approval.
+2. **Build.** Each crew works in its own git worktree, on the files the plan gives it. A test-writer goes first, and its tests must fail before the builder starts. A larger crew is led by its own project manager; a crew of one or two members can run without one.
+3. **Check.** A read-only QC engineer that never saw the build rules `PASS` or `FAIL` from the diff and the test output. High-risk work, such as auth, money or a data migration, gets one stress-test round first.
+4. **Merge.** Crews that pass merge one at a time, and a hook blocks any merge without a `PASS`.
+5. **Retro.** Every run end counts stalls, rejections and spawns by model. Every fifth run, or sooner when a fixed problem comes back, a full retro turns those counts into config changes.
+
+### Which model does what
+
+Every agent starts with a model and an effort, and the hooks refuse a spawn inside a crew that leaves either out, so no agent quietly inherits your session's model.
+
+- **Opus** plans and judges: the design engineer, the crew project managers, the QC engineer, the stress engineer, and the writer for docs. When a builder fails the same check twice, an Opus agent finds the root cause, writing no code, and a fresh builder starts from its analysis.
+- **Sonnet** writes all the code: test-writers, builders and the commissioning engineer. No Opus agent writes code.
+- **Haiku** has one job. When a crew is held for lack of memory, the PM starts the resource monitor, which reads the machine's free memory, load and swap and recommends how many crews to run at once. It never runs on a timer.
+
+### Keeping a long run going
+
+- **Machine capacity.** Before a crew member starts, ankur checks free memory (2 GB by default, set with `ANKUR_MIN_FREE_MB`) and holds the crew if there isn't enough. `maxParallelCrews` (4 by default) caps how many crews run at once, and `heavySlots` caps how many test suites run together.
+- **Stalled agents.** Every minute, a hook looks for crew agents that have made no tool call or model request for 15 minutes and wakes the PM about each one. This check is a script, not a model.
+- **Usage limits.** When the five-hour usage window runs out mid-run, the plugin wakes the PM two minutes after the reset. This wake hasn't yet been seen after a real limit stop.
+- **Retries.** A crew gets one repair round after a QC `FAIL` by default (`reworkAllowance`). A builder that fails twice after the root-cause pass ends with `BLOCKED:` instead of looping.
+
+The manual's [Who calls whom](plugins/ankur/README.md#who-calls-whom), [Roles](plugins/ankur/README.md#roles) and [What the hooks do](plugins/ankur/README.md#what-the-hooks-do) sections have the details.
+
 ## Install
 
 There are two ways in. Option 1 is the plugin alone. Option 2 adds the ankur UI, which runs on top of the plugin. Run each command on its own line, in any shell on macOS, Linux or Windows.
@@ -79,6 +106,8 @@ The floor only reads the run. It never writes to the run folder or the inbox. It
 A run costs tokens and time. One goal starts several agents: a project manager, builders, a QC engineer and sometimes a stress tester per crew. The agents run in parallel, so a run finishes sooner than one session would, and it spends more tokens in total. A large goal with several crews costs more than a small one.
 
 ankur states no price of its own. `factory cost` reads the token counts of a run and turns them into dollars with a price table that you supply in the `pricing` key of `.claude/ankur.json`. A model with no entry in your price table shows as unpriced, never as zero. The run total counts spend since the plan was approved; before approval, or when a model is unpriced, it is missing, never 0.
+
+To cap spend, set the `budget` key in `.claude/ankur.json`: `runUsd`, `crewUsd`, `sessionUsd` and a per-work-type `crewUsd`, all in dollars from your price table. ankur checks the run and crew caps before each crew member starts, so a crew can go over by one member's spend. A crew at a cap is held and asks you to raise it, and so is a crew whose spend can't be priced, so give every model the run uses a `pricing` entry. Planning spend counts only against `sessionUsd`. The caps are in dollars, so they don't track a Claude subscription's usage window.
 
 ## When not to use ankur
 
