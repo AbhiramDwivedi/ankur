@@ -274,6 +274,7 @@ function footer(el: El, d: PaneData, k: PaneCalls, short = false, lead: unknown 
       {!short && dirOf(el, d).nodes}
       <Box flexDirection="row" flexWrap="wrap" columnGap={WIDTH.GAP}>
         {lead}
+        <Button key="tabgarden" plain hotkey={HOTKEY.tabs.garden} onPress={() => k.onTab('garden')}>{TEXT.tabs.garden}</Button>
         <Button key="tabadrs" plain hotkey={HOTKEY.tabs.adrs} onPress={() => k.onTab('adrs')}>{TEXT.tabs.adrs}</Button>
         <Button key="tabdesign" plain hotkey={HOTKEY.tabs.design} onPress={() => k.onTab('design')}>{TEXT.tabs.design}</Button>
       </Box>

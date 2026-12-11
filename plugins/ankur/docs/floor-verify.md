@@ -128,7 +128,7 @@ Your `"tui": "fullscreen"` setting docks the pane beside the transcript at up to
 
 The widths and heights above come from captures of the c72 test fixture (17 crews) in Claude Code 2.1.333; another version or a terminal with other margins can differ by a few columns.
 
-22. Open Claude Code in a terminal about 120 columns wide, in a repository with an ankur run, and type `/floor`.
+22. Open Claude Code in a terminal about 120 columns wide, in a repository with an ankur run, type `/floor`, then press `0` (the pane opens on the Garden; step 28 covers it).
     You should see: the header frame first in the pane, then `01 // STAGES`, `02 // CREWS`, `03 // SPEND`, `04 // YOUR MOVE` and `05 // LATEST DECISIONS`, each followed by a `─` rule and its key Button (`1: Crews` to `5: Decisions`), then the run dir and **a: ADRs** and **g: Design**. No line ends in `…` at the pane's edge, and there is no tab row.
 
 23. Press `2`, then `0`. Press `3`, then `0`. Press `4`, then `0`.
@@ -140,10 +140,25 @@ The widths and heights above come from captures of the c72 test fixture (17 crew
 25. Quit Claude Code, then start it on the main screen at about 200 columns: in bash or zsh run `CLAUDE_CODE_NO_FLICKER=0 claude`; on Windows, in PowerShell, run `$env:CLAUDE_CODE_NO_FLICKER = '0'` and then `claude`. Type `/floor`.
     You should see: the pane inline above the prompt, nearly as wide as the terminal, with `04 // YOUR MOVE` beside `05 // LATEST DECISIONS`. On macOS, repeat this step in Terminal or iTerm2 and see the same.
 
-26. Make the terminal 80 columns by 24 rows and type `/floor`.
+26. Make the terminal 80 columns by 24 rows, type `/floor` and press `0`.
     You should see: all five section heads and **a: ADRs** and **g: Design** inside the 24 rows, each head with a word or two beside it (the stuck crew named on `02`, the cost's time on `03`), and the band above the prompt still on one line with no `…`.
 
-27. Leave the pane open on a run where nothing happens for 30 seconds.
-    You should see: nothing moves. There is no spinner and no ticking clock; the elapsed time changes only when the run's files change.
+27. Leave the pane open on the dashboard (`0`) on a run where nothing happens for 30 seconds.
+    You should see: nothing moves on the dashboard. There is no spinner and no ticking clock; the elapsed time changes only when the run's files change.
 
-The hotkeys (`0 1 2 3 4 5 c y d a g f j k`) work once the pane has focus: click it first.
+28. In iTerm2 3.5 or later, kitty or Ghostty, open a repository with a live ankur run and type `/floor`.
+    You should see: the **h: Garden** tab, underlined, with a picture of a hillside under a night sky: one step per stage climbing left to right, a rounded summit on the right, and a plant per crew on its stage's step. A planned crew is a gold seed, a running crew a shoot with one leaf per agent (purple Opus, teal Sonnet, gold Haiku, pink Fable), a crew whose QC passed a pink bud, a QC failure a red tip, a merged crew a pink bloom, a dropped crew a dark mound with an `×`, and a stuck crew a pale frosted shoot. Fireflies drift round the shoots and the stems sway about once a second. Under the picture, each crew's name and phase sit under its plant (a stuck crew's phase in amber, `stuck 17m`), then each stage's name under its step, then `WHAT GOT DONE` with the tallies and the spend, then any lanterns waiting on you.
+
+29. Press a crew's name under the garden.
+    You should see: the Crews tab, with that crew expanded.
+
+30. Wait for a crew to merge while the Garden is open (or replay a run in which one does).
+    You should see: a toast `<crew> bloomed: merged`, and the crew's bloom bursts into petals that fly out and fade over about six seconds. The sky is a little lighter than before; it reaches dawn when every crew has merged or been dropped, and the sun then rises behind the summit and the line under the stages reads `Every crew is in bloom`.
+
+31. Repeat step 28 in a terminal that shows no pictures: Terminal.app, Windows Terminal, or the default terminal on Omarchy.
+    You should see: for a moment the picture's alt text, then the same garden drawn in coloured half-block cells, coarser but with the same steps, plants and colours, and the same words under it.
+
+32. Repeat step 28 inside tmux with `allow-passthrough` off.
+    You should see: the half-block garden, and in the debug log a line naming tmux's `allow-passthrough` and `focus-events`.
+
+The hotkeys (`0 1 2 3 4 5 h c y d a g f j k`) work once the pane has focus: click it first.
