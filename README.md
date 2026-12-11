@@ -54,7 +54,7 @@ To cap spend, set the `budget` key in `.claude/ankur.json`: `runUsd`, `crewUsd`,
 
 ## Status: alpha
 
-ankur is in alpha. The engine works: you can install the plugin and run goals from the Claude Code CLI with `/ankur:run`. The floor (the band and `/floor` pane that show a run inside Claude Code) is a work in progress, so expect rough edges in how it looks and what it shows.
+ankur is in alpha. The engine works: you can install the plugin and run goals from the Claude Code CLI with `/ankur:run`. The factory floor (the optional status view of a run inside Claude Code: a band above the prompt and the `/floor` pane) is a work in progress, so expect rough edges in how it looks and what it shows.
 
 ## Install
 
@@ -103,9 +103,9 @@ claude plugin update ankur@ankur
 
 Then restart Claude Code. The new version loads on the restart.
 
-## The floor
+## The factory floor: watch your crews at work
 
-The floor shows a run inside Claude Code. It comes with the plugin, so Option 1 is enough.
+"Floor" is short for factory floor, the part of a factory where you walk the lines and see what each one is doing. In ankur it is an optional status view inside Claude Code: it shows where the run stands, how each crew is doing and what is waiting on you. You don't need it to run ankur. The run works the same whether you look at it or not, and a `claude -p` run never shows it. It ships inside the plugin, so Option 1 is enough and there is nothing extra to install.
 
 - **The band.** While a repo holds a run, one line above the prompt shows the goal, the stage timeline, how many crews are running or stuck, how many items need you, and an `f: Floor` button.
 - **The pane.** Type `/floor` to open it beside the chat. Its tabs are Crews, Your move, Decisions, ADRs and Design. Every tab and action is a button you can click or press by the key drawn beside it.
@@ -121,7 +121,7 @@ Use ankur for a goal big enough to split into parts that can be built at the sam
 
 ## Future enhancements
 
-1. **Make it look good in Claude Code.** Polish the floor's band and pane so a run reads well beside the chat.
+1. **Make it look good in Claude Code.** Polish the factory floor's band and pane so a run reads well beside the chat.
 2. **Prompt tuning and more testing.** Tune the agents' prompts against real runs, and test the paths that haven't yet run live.
 3. **Run on other harnesses.** Run ankur on agy, Codex and Cursor as well as Claude Code.
 4. **Run through the API.** Run ankur against the API directly, without an interactive harness.

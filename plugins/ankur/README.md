@@ -28,7 +28,7 @@ Then run `/ankur:run <goal>`. The first run writes your project's architecture d
 
 ## Status: alpha
 
-Ankur is in alpha. The engine works from the Claude Code CLI. The floor (the band above the prompt and the `/floor` pane) is a work in progress. Planned next:
+Ankur is in alpha. The engine works from the Claude Code CLI. The factory floor (an optional status view of the run inside Claude Code: the band above the prompt and the `/floor` pane) is a work in progress. Planned next:
 
 1. Make the floor look good in Claude Code.
 2. Tune the prompts and test more, including the items under [Limitations](#limitations) that haven't run live.
