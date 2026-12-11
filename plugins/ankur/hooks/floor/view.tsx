@@ -2,7 +2,7 @@
 // (the engine's module scan refuses a function handed `$`), so the hooks resolve and pass down.
 // The band and each tab live in view/*; this file keeps the pane frame, the glance and the shared helpers.
 import type { Elements } from 'claude-code'
-import type { CrewView, FloorView, ReadLate, Tab } from './types.ts'
+import type { Bloomed, CrewView, FloorView, Pictures, ReadLate, Tab } from './types.ts'
 import type { FillView } from '../../types/index.d.ts'
 import type { Verb } from './actions.ts'
 import { GLYPH, HOTKEY, TONE, VERDICT_TONE, WIDTH } from './style.ts'
@@ -14,6 +14,7 @@ import { decisions } from './view/decisions.tsx'
 import { adrs } from './view/adrs.tsx'
 import { design } from './view/design.tsx'
 import { dashboard } from './view/dashboard.tsx'
+import { garden } from './garden/view.tsx'
 
 export { band }
 
@@ -23,6 +24,7 @@ export type El = Elements['terminal']
 export const GAP = '  '
 
 export const TABS: { id: Tab; label: string; hotkey: string }[] = [
+  { id: 'garden', label: TEXT.tabs.garden, hotkey: HOTKEY.tabs.garden },
   { id: 'crews', label: TEXT.tabs.crews, hotkey: HOTKEY.tabs.crews },
   { id: 'move', label: TEXT.tabs.move, hotkey: HOTKEY.tabs.move },
   { id: 'decisions', label: TEXT.tabs.decisions, hotkey: HOTKEY.tabs.decisions },
@@ -89,6 +91,8 @@ export interface PaneCalls {
   onPickInbox: (verb: Verb, id: string) => void
   // select one Your move item by its id, or none with null
   onSelect: (id: string | null) => void
+  // open one crew on the Crews tab, expanded: a press on its name under the garden
+  onOpenCrew: (slug: string) => void
 }
 
 export interface PaneData {
@@ -111,6 +115,11 @@ export interface PaneData {
   rows?: number
   // one sideways scroll step, in columns
   scrollStep: number
+  // how the garden draws its picture, the crew that just bloomed, the time it is drawn at (ms), and the cell size in pixels when known
+  pictures: Pictures
+  bloomed: Bloomed | null
+  nowMs: number
+  cellPixels?: { width: number; height: number }
 }
 
 // A crew's agents, QC rounds, check runs and retries, counted once for every view that shows them. The loader counts a QC engineer named
@@ -233,7 +242,7 @@ export function pane(el: El, d: PaneData, k: PaneCalls) {
   // nothing has read a run yet: say so, and draw nothing else
   if (v.source === 'none' && v.error === null && v.loadedAt === 0) return <Text dimColor>{TEXT.reading}</Text>
   const body = v.source === 'none' ? <Text dimColor>{TEXT.noRunOpen}</Text>
-    : d.tab === 'crews' ? crews(el, d, k) : d.tab === 'move' ? move(el, d, k)
+    : d.tab === 'garden' ? garden(el, d, k) : d.tab === 'crews' ? crews(el, d, k) : d.tab === 'move' ? move(el, d, k)
     : d.tab === 'decisions' ? decisions(el, d) : d.tab === 'adrs' ? adrs(el, d) : design(el, d, k)
   return (
     <Box flexDirection="column">
