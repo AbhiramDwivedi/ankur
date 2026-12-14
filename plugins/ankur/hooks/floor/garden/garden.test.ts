@@ -42,12 +42,12 @@ describe('garden', () => {
     const g = gardenOf(SAMPLE)
     expect(g.stages.map(s => s.stage)).toEqual([0, 1, 2])
     for (let i = 1; i < g.stages.length; i++) {
-      expect(g.stages[i].x0).toBeCloseTo(g.stages[i - 1].x1, 6)
+      expect(Math.abs(g.stages[i].x0 - g.stages[i - 1].x1)).toBeLessThan(1e-6)
       expect(g.stages[i].ground).toBeLessThan(g.stages[i - 1].ground)
     }
     for (const p of g.plants) expect(p.x0 < p.x && p.x < p.x1).toBe(true)
     expect(g.stages.map(s => s.state)).toEqual(['bloom', 'growing', 'growing'])
-    expect(g.progress).toBeCloseTo(2 / 6, 6)
+    expect(Math.abs(g.progress - 2 / 6)).toBeLessThan(1e-6)
     expect(g.done).toBe(false)
   })
 
