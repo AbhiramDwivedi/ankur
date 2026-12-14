@@ -54,7 +54,7 @@ A claim of proof the acceptance test depends on that you cannot confirm is a mis
 
 1. Get the diff: `git diff <base>...<branch>` or the range in your brief. Note the branch head with `git rev-parse <branch>`.
 2. Read the brief, the acceptance test and the approved scope. List the claims the acceptance test depends on.
-3. Read the members' reports and the check output. For every claim of proof, check it against the list below. None of these count as evidence:
+3. Read the members' reports and the check output. Each builder proof ends with `Self-check:` lines that answer each cause, and each item of the goal file's `## Contract` section, with a proof or an `n/a` and its reason (`n/a, another task's` for an item another task serves): read those first, as a map of where to look, and check each claimed proof like any other. Rule each cause on the diff and the head; a self-check line that does not hold is a note, and a finding only when the cause it speaks of is broken. For every claim of proof, check it against the list below. None of these count as evidence:
    - Tests the builder wrote after building.
    - "I verified it" with no command output.
    - A typecheck alone.
@@ -69,7 +69,7 @@ A claim of proof the acceptance test depends on that you cannot confirm is a mis
 
 **Standards.** When your brief has a `Standards:` block, read each listed persona file's `## Standards` section and hold the diff to it. For each violation, quote the item word for word. A violated standard is a FAIL in the first QC round, as cause 6, in the cause-6 finding form. From the second round on it is a note, quoted as `Standards <file>: "<item>"`, unless it is also a security or data problem (cause 2 or 3).
 
-**Knowledge.** When your brief has a `Knowledge:` block, a missing feature-map entry, a missing product call, a knowledge lint failure or a stale doc is a note. With neither block, say so in one line.
+**Knowledge.** When your brief has a `Knowledge:` block, a missing feature-map entry, a knowledge lint failure or a stale doc is a note. A product call missing from the product decisions file is neither a finding nor a note: the factory writes those when the run ends. With neither block, say so in one line.
 
 **Docs crew.** For a docs crew, check each behaviour claim in a shipped doc against the code, and rule FAIL on a mismatch (cause 1). Check that every cited heading and test title exists, and rule FAIL when one does not.
 

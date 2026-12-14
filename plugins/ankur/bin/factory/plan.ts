@@ -21,7 +21,7 @@ import { loadPlan, patchPlan, savePlan } from './plan-file.ts'
 import { docKeysOf, knowledgeArgsOf, settingsFor, settingsOf, validBranchName } from './settings.ts'
 import { appendDecision } from './log.ts'
 import { rolesWithTypes, scriptPathAuto } from './roles.ts'
-import { goalSections } from './goal-file.ts'
+import { contractOf, contractTextOf, goalSections, qcJudges } from './goal-file.ts'
 import { uxSaysOff } from './start.ts'
 
 export function cmdSettings(f: Flags): Obj {
@@ -277,6 +277,7 @@ export const SLUG = /^(?!.*-[0-9]+$)[a-z0-9]+(?:-[a-z0-9]+)*$/
 export function cmdPlanCheck(f: Flags): Obj {
   const plan = loadPlan(dirOf(f))
   const errors: string[] = []
+  const contractWarnings: string[] = []
   const crews: Obj[] = plan.crews.filter(isObj)
   const name = (c: Obj): string => (typeof c.slug === 'string' ? c.slug : '?')
   // contract-025 section 2: a crew's workType is version 4 only and checked against the profiles of the repo's config (the built-ins with no repo)
@@ -375,6 +376,24 @@ export function cmdPlanCheck(f: Flags): Obj {
         if (c.ux === true && uxSaysOff(uxSection)) errors.push(`${s}: plan.json ux is true but the goal file's ## UX section says UX is off; change one of them`)
       }
     }
+    // the crew contract: every planned crew QC judges carries one, in plan.json's `contract` lines (the design engineer's,
+    // checked here while the plan is a draft) and then in its goal file's ## Contract section (the main session writes it
+    // from those lines; start refuses a judged crew without a valid one). A merged or dropped crew is past its build, and a
+    // crew already running was briefed when it started, so an amend of a plan written before contracts is not refused for
+    // those; a contract that is there must still parse.
+    if (typeof c.slug === 'string' && SLUG.test(c.slug) && c.status !== 'merged' && c.status !== 'dropped') {
+      const gf = `${dirOf(f)}/goals/${c.slug}.md`
+      const judged = qcJudges(plan.version, c) && (c.status === 'planned' || c.status === undefined)
+      if (Object.hasOwn(c, 'contract') && (!Array.isArray(c.contract) || !c.contract.every((l: unknown) => typeof l === 'string'))) errors.push(`${s}: contract must be an array of strings, one "Requirement: ... | Test: ..." or "Docs: ..." item each`)
+      else {
+        const fromPlan = Array.isArray(c.contract) ? contractOf(`## Contract\n\n${contractTextOf(c.contract)}\n`) : undefined
+        if (fromPlan !== undefined && 'error' in fromPlan) errors.push(`${s}: plan.json contract: ${fromPlan.error}`)
+        const fromGoal = existsSync(gf) ? contractOf(readFileSync(gf, 'utf8')) : null
+        if (fromGoal !== null && fromGoal !== undefined && 'error' in fromGoal) errors.push(`${s}: goal file ${gf}: ${fromGoal.error}`)
+        else if (judged && fromGoal === undefined) errors.push(`${s}: the goal file ${gf} has no ## Contract section; write it from plan.json's contract lines, with a "- Requirement: ... | Test: ..." line per requirement and a "- Docs:" line`)
+        else if (judged && fromGoal === null && fromPlan === undefined) contractWarnings.push(`${s}: no contract yet: plan.json has no contract lines and the goal file is not written; the design engineer gives every crew QC judges its contract lines, and start refuses the crew without a ## Contract section`)
+      }
+    }
     if (plan.approvedAt === null && c.status !== 'planned') errors.push(`${s}: status must be planned on an unapproved plan, not ${JSON.stringify(c.status)}`)
   }
   // Crews may share files. Two crews' owns may overlap, in one stage or across goals, and no crew of a stage has to own a
@@ -382,6 +401,7 @@ export function cmdPlanCheck(f: Flags): Obj {
   for (const e of profiles.errors) addOnce(e)
   if (errors.length > 0) throw refuse({ ok: false, errors })
   const warnings = stageWarnings(dirOf(f), crews)
+  warnings.push(...contractWarnings)
   warnings.push(...sharedFileWarnings(dirOf(f), crews))
   // a bare-directory owns entry (`dir/`) is read as `dir/**` by owns-check and the stage split; say so, so a plan that meant it is explicit
   for (const c of crews) for (const g of Array.isArray(c.owns) ? c.owns : []) if (typeof g === 'string' && g.endsWith('/')) warnings.push(`crew ${name(c)}: owns entry ${g} is a bare directory, read as ${g}**; write ${g}** to say so`)

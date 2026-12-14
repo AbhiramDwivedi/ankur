@@ -36,6 +36,7 @@ const CORE_COMMANDS: Record<string, Cmd> = {
   'knowledge-commit': async (f) => (await import('./factory/decisions.ts')).cmdKnowledgeCommit(f),
   'crew-learned': async (f) => (await import('./factory/decisions.ts')).cmdCrewLearned(f),
   decisions: async (f) => (await import('./factory/decisions.ts')).cmdDecisions(f),
+  'product-calls': async (f) => (await import('./factory/decisions.ts')).cmdProductCalls(f),
   settings: async (f) => (await import('./factory/plan.ts')).cmdSettings(f),
   'plan-args': async (f) => (await import('./factory/plan.ts')).cmdPlanArgs(f),
   'plan-write': async (f) => (await import('./factory/plan.ts')).cmdPlanWrite(f),

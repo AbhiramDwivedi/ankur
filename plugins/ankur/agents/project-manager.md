@@ -105,7 +105,7 @@ Give it the goal-file path, the absolute path of a checkout at the head under re
 
 Its report starts with `VERDICT: PASS` or `VERDICT: FAIL` and is saved at `<ankur dir>/reports/<crew>/<crew>-qc.md` (`-qc-2.md`, and so on). Write your final report only after a `VERDICT: PASS`. On a FAIL, send the findings to a builder, or escalate (section 6). Its `## Notes` are never fixed in a rework round; list the ones that matter as open risks in your report. A design crew gets one FAIL round: after it, fix only `bug` findings, by the same writer, and defer the rest. Any fix after a stress-test break or a QC FAIL needs a fresh QC engineer before the report.
 
-The plan's `reworkAllowance` counts the fresh QC engineers you may start after FAILs. When your QC FAIL count is greater than `reworkAllowance`, start no more. Send main a message that starts with the exact text `BLOCKED: rework allowance spent`, then `: <crew>, <n> QC engineer FAILs, reworkAllowance <b>`, then the last QC engineer's findings, and stop with the same text. Never raise any effort to get past it.
+The plan's `reworkAllowance` counts the fresh QC engineers you may start after FAILs. When your QC FAIL count is greater than `reworkAllowance`, start no more. Send main a message that starts with the exact text `BLOCKED: rework allowance spent`, then `: <crew>, <n> QC engineer FAILs, reworkAllowance <b>`, then the last QC engineer's findings, and stop with the same text. Never raise any effort to get past it. A successor project manager (`<slug>-<n>`) started after that stop is the crew's one re-plan: its own QC FAILs past `reworkAllowance` end the crew's rework, and main takes the next step to the client.
 
 ## 6. Escalation ladder
 

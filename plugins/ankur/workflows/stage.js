@@ -80,7 +80,7 @@ const KNOWLEDGE_DIR = dirArg(F.knowledgeDir, 'docs/knowledge')
 const BUDGETS = { agentsIndex: 60, persona: 120, personaStandards: 15, rule: 40, featureEntry: 6, doc: 150, ...Object.fromEntries(Object.entries(F.knowledgeBudgets !== null && typeof F.knowledgeBudgets === 'object' && !Array.isArray(F.knowledgeBudgets) ? F.knowledgeBudgets : {}).filter(([, v]) => Number.isInteger(v) && v >= 0)) }
 // 0.31.0 item 4: crews never edit the body of a shared doc, so two crews never conflict on one; `factory stitch` folds each crew's
 // fragment in when the run ends (bin/fragments.ts). A rule file's fragments sit outside the rules dir, which Claude Code loads whole.
-const fragmentLine = (slug) => `Shared docs take fragments, not edits: never edit the body of the feature map (${FEATURE_MAP}), the product decisions file (${PRODUCT_DECISIONS}), the architecture doc, or a knowledge doc or rule file that already exists. Write each section you add or change to your crew's fragment of that doc instead: \`<doc without .md>.d/${slug}.md\` (${FEATURE_MAP.replace(/\.md$/i, '.d')}/${slug}.md), and for a rule file \`${RULES_DIR}.d/<area>/${slug}.md\`. Read a shared doc together with its fragments dir, since an earlier crew of this run may have changed it there. A fragment holds whole sections: a heading the doc already has replaces that section with its subsections, a new heading is appended at the end, and a section whose body is only \`<!-- remove -->\` deletes it. A knowledge doc's frontmatter (\`verified\`, \`sources\`) you still edit in the doc itself; a merge conflict on frontmatter alone resolves itself. A rule file's frontmatter goes in its fragment's frontmatter, never in the rule file. A new knowledge doc or ADR you create is yours, so write it directly; a new rule starts as a fragment too. \`factory stitch\` folds every fragment into its doc when the run ends.`
+const fragmentLine = (slug) => `Shared docs take fragments, not edits: never edit the body of the feature map (${FEATURE_MAP}), the product decisions file (${PRODUCT_DECISIONS}), the architecture doc, or a knowledge doc or rule file that already exists. Write each section you add or change to your crew's fragment of that doc instead: \`<doc without .md>.d/${slug}.md\` (${FEATURE_MAP.replace(/\.md$/i, '.d')}/${slug}.md), and for a rule file \`${RULES_DIR}.d/<area>/${slug}.md\`. Read a shared doc together with its fragments dir, since an earlier crew of this run may have changed it there. A fragment holds whole sections: a heading the doc already has replaces that section with its subsections, a new heading is appended at the end, and a section whose body is only \`<!-- remove -->\` deletes it. A knowledge doc's frontmatter (\`verified\`, \`sources\`) you still edit in the doc itself; a merge conflict on frontmatter alone resolves itself. A rule file's frontmatter goes in its fragment's frontmatter, never in the rule file. A new knowledge doc or ADR you create is yours, so write it directly; a new rule starts as a fragment too. \`factory stitch\` folds every fragment into its doc when the run ends. Crew product calls are never yours to write, in the product decisions file or its fragment: the factory records them there when the run ends (\`factory product-calls\`).`
 
 // rule globs: begin
 // the glob dialect of a rule file's `paths`, as bin/knowledge.ts globToRegExp. Paths are `/`-separated (a `\` is a `/`, in
@@ -381,7 +381,7 @@ const seededLearned = (list) =>
     .map((i) => ({ kind: i.kind, text: i.text.trim(), source: typeof i.source === 'string' ? i.source : '', ...(typeof i.target === 'string' && i.target.trim() ? { target: i.target.trim() } : {}), task: typeof i.task === 'string' && i.task ? i.task : 'earlier run', member: typeof i.member === 'string' && i.member ? i.member : 'earlier run' }))
 
 function makeCrew(entry) {
-  return { e: entry, slug: entry.slug, step: 'red', counters: {}, fails: 0, head: null, proofs: [], stressTest: null, deferred: Array.isArray(entry.deferred) ? entry.deferred : [], lock: Promise.resolve(), halted: null, direction: directionOf(entry), uxReview: null, greenOut: '', learned: seededLearned(entry.learned), fallbacks: [], decisions: [], asked: new Set(), calls: {}, checkpointed: false, sourceChanges: [], lint: null, lintHead: null, static: null, stepEnds: [] }
+  return { e: entry, slug: entry.slug, step: 'red', counters: {}, fails: 0, uxFails: 0, head: null, proofs: [], stressTest: null, deferred: Array.isArray(entry.deferred) ? entry.deferred : [], lock: Promise.resolve(), halted: null, direction: directionOf(entry), uxReview: null, greenOut: '', learned: seededLearned(entry.learned), fallbacks: [], decisions: [], asked: new Set(), calls: {}, checkpointed: false, sourceChanges: [], lint: null, lintHead: null, static: null, stepEnds: [] }
 }
 
 // stage.js has no clock: finish reads the time a step ended from the transcript of the last agent that returned while the crew was at it.
@@ -1003,6 +1003,46 @@ function docsLines(crew) {
   ]
 }
 
+// What QC fails a crew on (agents/qc-engineer.md, "The verdict rule"), shown to the builder so it builds to the bar it is judged by.
+// Keep the six in step with that section; contract-self-check-047 pins the match.
+const QC_CAUSES = [
+  'QC fails a crew only on these six causes; everything else is a note:',
+  '1. Broken behaviour: the change does not do what the goal says, or it breaks something that worked.',
+  '2. A security problem: a check fails open, input reaches a query or a shell unescaped, a secret lands in code or logs, or a permission widens.',
+  '3. Data loss risk: a write, migration or delete can lose or corrupt stored data.',
+  '4. A missed goal: the acceptance test fails on the head, a requirement the crew serves is not met, or a builder commit touched the acceptance test.',
+  '5. Work outside the goal: a change beyond the goal that changes behaviour, including work that lands in a goal-file Non-goal.',
+  '6. A broken written rule, on the first QC round only: the diff breaks a numbered Principle of the architecture doc or an item of a persona Standards section.',
+]
+
+// the crew's ## Contract section, trimmed, or '' when the goal file has none
+const contractText = (crew) => (typeof crew.e.contract === 'string' ? crew.e.contract.replace(/\r/g, '').trim() : '')
+const quotedContract = (c) => ["The crew's contract (the goal file's ## Contract section), quoted: what QC checks this crew against.", ...c.split('\n').map((l) => `> ${l}`), '']
+
+// the crew contract (quoted) and the QC causes in one block, and the self-check the builder's proof ends on, so the builder
+// settles QC's questions before QC asks them. A crew with no contract still gets the causes and the check. A builder that
+// owns only part of the crew marks the Requirements and Docs items another task serves as n/a, so its check is one it can pass.
+function contractLines(crew) {
+  const c = contractText(crew)
+  return [
+    ...(c ? quotedContract(c) : []),
+    ...QC_CAUSES,
+    '',
+    `Self-check, before you report DONE: end your proof field with a "Self-check:" line, then one line per cause, "- Cause <n>: <proof>" with a test title that passes on your head or the file and symbol of the hunk that settles it, or "- Cause <n>: n/a, <why it cannot apply to this diff>"${c ? ', then one line per contract Requirement, "- Requirement: <its text> | <the test title that passes on your head>", and one per Docs item, "- Docs: <the doc or fragment you updated>"; a Requirement or Docs item that another task of this crew serves reads "| n/a, another task\'s" (or "- Docs: <item> | n/a, another task\'s")' : ''}. Fix what the self-check turns up before you report; never claim a proof you did not run. QC reads your self-check first.`,
+  ]
+}
+
+// the contract for a tester: the Requirement lines name the tests that prove the work, so the tester writes them under
+// those titles and QC finds each Requirement's test on the head (a builder may not edit a tester's test to fix a title)
+function testerContractLines(crew) {
+  const c = contractText(crew)
+  if (!c) return []
+  return [
+    ...quotedContract(c),
+    'Each Requirement line names the test that proves it. Write each of those your task covers with exactly the title the line names, asserting what the Requirement says; when a named test cannot be written as titled (it duplicates another, or the title misstates the Requirement), write the closest one and say which title you used and why in your report.',
+  ]
+}
+
 // the five checkable rules a builder's code is held to, and the rules a tester's tests are held to (core rule 13)
 const QUALITY = 'Code quality, five rules: one responsibility per function and module; extract instead of duplicating; errors named and never swallowed; validation at the boundary; the idioms of the persona\'s stack.'
 const TEST_QUALITY = 'Test quality: a test asserts observable behaviour through public entry points, mocks only at process or network edges, and each test must fail without the change (core rule 13).'
@@ -1018,7 +1058,8 @@ function memberPrompt(crew, role, parts) {
   lines.push(`Acceptance test: ${acceptanceOf(e)}`, '')
   if (role === 'builder' && e.workType === 'refactor') lines.push('This is a move or refactor crew: behaviour must stay the same, and any behaviour change is a QUESTION, never part of the diff.', '')
   lines.push(...parts.body)
-  if (role === 'builder') lines.push('', ...docsLines(crew))
+  if (role === 'builder') lines.push('', ...docsLines(crew), '', ...contractLines(crew))
+  if (role === 'tester') { const tl = testerContractLines(crew); if (tl.length) lines.push('', ...tl) }
   lines.push(
     '',
     PROOF,
@@ -2285,6 +2326,9 @@ function plannerPrompt(crew, errors) {
   } else {
     lines.push('', 'This project defines no personas: set persona to null on every task.')
   }
+  // the contract's Requirement lines name the tests that prove the work: each goes to a tester task, so it exists before the build
+  const contract = typeof e.contract === 'string' ? e.contract.replace(/\r/g, '').trim() : ''
+  if (contract) lines.push('', "The crew's contract (the goal file's ## Contract section), quoted. Give each test a Requirement line names to a tester task, whose builder comes after it:", ...contract.split('\n').map((l) => `> ${l}`))
   const answers = e.answers || []
   if (answers.length) lines.push('', 'Answers to earlier stops of this crew:', ...answers.map((a) => `- at ${a.at}: ${a.text}`))
   lines.push('', 'Load the `subagent-limits:split-work` skill before splitting work.')
@@ -2701,7 +2745,8 @@ function knowledgeLines(crew) {
     `Feature map: ${FEATURE_MAP}`,
     `Product decisions file: ${productOwnerFile()}`,
     ...(calls.length ? ['Product calls this crew made:', ...calls] : []),
-    'If the diff adds or moves user-facing functionality, the feature map must be updated in this diff, and every product call this crew made must appear in the product decisions file; otherwise FAIL, quoting the missing entry.',
+    'If the diff adds or moves user-facing functionality, the feature map must be updated in this diff; otherwise FAIL, quoting the missing entry.',
+    'The factory writes the product calls this crew made into the product decisions file when the run ends (`factory product-calls`), so a call missing from that file is never a finding or a note; check instead that the code does what each call above says.',
     `A crew's fragment of a shared doc (\`<doc without .md>.d/${crew.slug}.md\`, or \`${RULES_DIR}.d/<area>/${crew.slug}.md\` for a rule file) counts as an update of that doc: \`factory stitch\` folds it in when the run ends. An edit to the body of a shared doc that already existed, instead of a fragment, goes under ## Notes, never a FAIL.`,
     'Never FAIL for missing optional learning: a stack rule, a domain truth or a decision the code already makes obvious.',
     DOC_DRIFT_LINE,
@@ -2929,6 +2974,19 @@ const ltcLinesOf = (text) => String(text ?? '').replace(/\r\n?/g, '\n').split('\
 // an ADR that permits a known defect on a trust or money path does not make it pass
 const TRUST_PATH_LINE = 'A known defect on a trust or money path the diff touches (an auth, permission, approval, proof or audit check that fails open; a charge, budget, spend or payment amount that can be wrong) is a FAIL even when an ADR or the goal file permits it: quote the defect, and add a design QUESTION when the ADR is what allows it.'
 
+// the crew contract and the builder's self-check: QC rules against the same bar the builder was given, and reads the builder's own
+// answer to each cause first instead of finding the gap from scratch
+function selfCheckLines(crew) {
+  const has = typeof crew.e.contract === 'string' && crew.e.contract.trim() !== ''
+  return [
+    has
+      ? "Crew contract: the ## Contract section of the goal file. Each Requirement line names the test that proves it; a Requirement that test does not prove on the head is a missed goal (cause 4), and a Docs item the diff left stale goes under ## Notes."
+      : 'Crew contract: none in the goal file; rule from the goal, the approved scope and the acceptance test.',
+    'Builder self-check: each builder proof ends with "Self-check:" lines, one per cause and one per contract item (a builder that owns part of the crew marks the items another task serves "n/a, another task\'s"). Read them first, as a map of where to look. Rule each cause on the diff and the head, by the rules for evidence in your instructions: a self-check line whose proof does not hold, or an n/a whose reason is false, is a note, and a finding only when the cause it speaks of is itself broken. A self-check line is a claim, never evidence on its own.',
+    '',
+  ]
+}
+
 // from the second QC on, the previous report and the fix diff, so the round converges instead of starting over
 function reQcLines(crew) {
   const p = crew.lastQc
@@ -3049,6 +3107,7 @@ function qcPrompt(crew, ruling = null) {
     'Member proofs:',
     ...(crew.proofs.length ? crew.proofs : ['none']),
     '',
+    ...selfCheckLines(crew),
     'Last stress-test report:',
     crew.stressTest || 'none',
     '',
@@ -3302,17 +3361,32 @@ async function runUxReview(crew, previous) {
   throw new Stop('BLOCKED', `no verdict from two UX reviews:\n${text || 'no result'}`, 'ux-review')
 }
 
-// after green, before the stress test, scope and QC: a REWORK costs one rework unit, as a QC FAIL does
+// UX reworks have their own allowance (0.47.0): a REWORK no longer uses up the QC fix round. Read when called, so a stage started
+// by an older factory, with no uxAllowance in its args, gets the default 1.
+const uxAllowanceOf = () => (Number.isInteger(F.uxAllowance) && F.uxAllowance >= 0 ? F.uxAllowance : 1)
+// The UX spend at the PM's newest ruling at ux-review (entry.uxRulingSpend, recorded by start): the limit is the larger of the
+// allowance and that spend, so a crew stopped for spent UX rework and resumed with a ruling gets one review that reads the ruling,
+// and a REWORK there stops it again with no fix. A ruling given within the allowance changes nothing.
+const uxRulingSpendOf = (crew) => (Number.isInteger(crew.e.uxRulingSpend) && crew.e.uxRulingSpend >= 0 ? crew.e.uxRulingSpend : null)
+const uxLimitOf = (crew) => Math.max(uxAllowanceOf(), uxRulingSpendOf(crew) ?? 0)
+const uxSpendOf = (crew) => (Number.isInteger(crew.e.uxSpent) ? crew.e.uxSpent : 0) + (Number.isInteger(crew.uxFails) ? crew.uxFails : 0)
+function uxAllowanceStop(crew, findings) {
+  const ruled = uxRulingSpendOf(crew)
+  const head = `BLOCKED: UX rework allowance spent: ${crew.slug}, UX spend ${uxSpendOf(crew)}, uxAllowance ${uxAllowanceOf()}${ruled !== null && ruled > uxAllowanceOf() ? `, UX spend at the PM ruling ${ruled}` : ''}`
+  return new Stop('BLOCKED', findings ? `${head}\n${findings}` : head, 'ux-review')
+}
+
+// after green, before the stress test, scope and QC: a REWORK costs one unit of the crew's UX allowance (uxAllowance, 0.47.0), never of its QC rework allowance
 async function uxReview(crew) {
   let previous = null
   for (;;) {
     crew.step = 'ux-review'
-    guardAllowance(crew, 'ux-review')
+    if (uxSpendOf(crew) > uxLimitOf(crew)) throw uxAllowanceStop(crew)
     const rv = await runUxReview(crew, previous)
     crew.uxReview = rv
     if (rv.verdict === 'PASS') return
-    crew.fails++
-    if (spendOf(crew) > F.reworkAllowance) throw allowanceStop(crew, 'ux-review', rv.text)
+    crew.uxFails = (Number.isInteger(crew.uxFails) ? crew.uxFails : 0) + 1
+    if (uxSpendOf(crew) > uxLimitOf(crew)) throw uxAllowanceStop(crew, rv.text)
     // the header reaches the builder and the tester alike (fixFindings), so the live reproduction and the rulings ride in it
     const header = [
       'The UX review asked for rework. Before you change anything, reproduce each finding live at the size the review names (a tmux capture of the screen at that width and height, or the review\'s own screenshot method). Reproduce it again the same way after the fix, and put the before and the after captures in your proof.',
