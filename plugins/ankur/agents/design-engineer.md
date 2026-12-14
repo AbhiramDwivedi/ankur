@@ -26,7 +26,7 @@ Work from what you know and what's in the repo. Fetch only when you need a speci
 
 ## Read the config
 
-`.claude/ankur.json` names the architecture doc (`architecture`) and ADR directory (`adr`), and may set `maxParallelCrews` (default 4) and `reworkAllowance` (default 2).
+`.claude/ankur.json` names the architecture doc (`architecture`) and ADR directory (`adr`), and may set `maxParallelCrews` (default 4) and `reworkAllowance` (default 1).
 
 ## Load the clarity skill
 
@@ -112,6 +112,7 @@ In the draft:
 - List in every crew its `needs` from the host, each with a probe from the schema; omit the key when none.
 - A whole-goal check goes in `goalCheck`; a release bump goes to an existing crew.
 - Every crew gets a `workType` (`feature`, `docs`, `refactor`, `bugfix`, `dependency`, `migration`) and a `process`: `solo` (one agent, no QC, `estAgents` 1), `lean` (one or two members, with required booleans `qc` and `red`, `estAgents` at most 3, or 2 without `qc`) or `full` (red record and QC engineer). The work type sets the least process: `bugfix` and `dependency` need at least `lean`, `migration` needs `full` and a stress test, and `bugfix` also requires `red` unless the crew is `full`.
+- Give every crew QC judges (every `full` crew and every `lean` crew with `qc` true) a `contract` array in `plan.json`, so the builder and QC work to one bar settled before the build; the main session copies it into the crew goal file's `## Contract` section, and `start` refuses the crew without that section. One string per item: `"Requirement: <what must hold> | Test: <the acceptance-test title or assertion that proves it>"` for each requirement the crew serves, every one mapped to an assertion of the acceptance test; `"Docs: <a feature-map entry, doc or rule file the crew must update>"` for each one, or `"Docs: none"`; and `"Trust path: <path>"` for each auth, permission, approval, proof, audit or money path the crew touches. plan-check refuses a contract with no Requirement or no Docs item, a Requirement with no Test, and an item with another label, and warns when a judged crew has none. Non-goals and high-impact paths keep their own sections.
 - Set `ux: true` only when the crew adds a new user-facing screen, page or flow. Write a `## UX` section in every ux-on crew goal file; plan-check refuses a ux-on crew whose goal file has none.
 - Give an owner to every file two crews of a stage touch (identical literal `owns` entries): write `Owner of <file>: <crew>` on its own line in plan.md. Crews may share files, so plan-check only warns when the line is missing.
 - When the plan adds plugin entry files or modules, validate before the review: run `claude plugin validate <plugin dir>`, and a plain `node` import of each changed shared module on a scratch layout (a temp copy of the plugin, no build step, no node_modules). Fix what either reports before you return the plan.

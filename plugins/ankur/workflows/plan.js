@@ -69,6 +69,7 @@ function checkerPrompt(a) {
     '',
     LONG_TERM_COST,
     "Check each crew's workType fits its work: a crew that changes behaviour is not docs or refactor.",
+    "Check each crew's contract (its `contract` lines in planJson): every requirement the crew serves has a `Requirement: ... | Test: ...` line, and each names an assertion the crew's acceptance test makes. A requirement with no line, or a test the acceptance test does not hold, is a `REVIEW: disagree` on that crew, naming the requirement.",
     '',
     'For each module give one `REVIEW: agree` or `REVIEW: disagree` line, each followed by a `Reason:` line, and the client triggers that hold as `Client:` lines (`Client: none` when no trigger holds).',
   ].join('\n')

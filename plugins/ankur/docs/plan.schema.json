@@ -261,6 +261,11 @@
           "enum": ["planned", "running", "merged", "dropped"]
         },
         "ux": { "type": "boolean", "default": false },
+        "contract": {
+          "description": "Optional; the crew contract, for every crew QC judges (full, or lean with qc true): one item per entry, \"Requirement: <what must hold> | Test: <the acceptance-test title or assertion that proves it>\" per requirement, \"Docs: <doc, feature-map entry or rule file to update>\" (or \"Docs: none\") and \"Trust path: <path>\". The main session copies them into the goal file's ## Contract section; start refuses a judged crew without one.",
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
         "process": {
           "description": "Optional, version 4 and above. How much process the crew gets: solo (one agent, no QC engineer, no red-then-green test), lean (one or two members; qc and red record the PM's proof choice) or full (today's crew). Absent means full. See adr/0031-right-size-process.md.",
           "enum": ["solo", "lean", "full"],

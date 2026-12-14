@@ -8,6 +8,7 @@ import type { Flags, Obj } from '../core.ts'
 import { repoOf, run as gitRun } from './cli.ts'
 import { transcriptsOf } from '../transcripts.ts'
 import { sessionsOf } from '../cost.ts'
+import { replanApprovals } from '../inbox.ts'
 import { loadPlan } from './plan-file.ts'
 import { qcFails, qcK, unbannered } from '../../hooks/register.ts'
 import type { QcFile } from '../../hooks/register.ts'
@@ -143,16 +144,43 @@ export function reportsOf(dir: string, slug: string): QcFile[] {
   if (!existsSync(d)) return []
   return readdirSync(d).filter((n) => n.endsWith('.md')).sort().map((name) => ({ name, text: readFileSync(`${d}/${name}`, 'utf8'), mtimeMs: statSync(`${d}/${name}`).mtimeMs }))
 }
-// The k of the crew's newest logged re-plan, decision line `re-planned: <slug> from qc-<k>`, or undefined when none.
-export function replannedFrom(log: string, slug: string): number | undefined {
-  let k: number | undefined
-  for (const m of log.matchAll(/^- [^|]*\|\s*(?:\[[A-Za-z0-9._-]+\] )?re-planned: ([A-Za-z0-9._-]+) from qc-(\d+)\b/gm)) if (m[1] === slug) k = Number(m[2])
-  return k
+// The k of every logged re-plan of the crew, decision line `re-planned: <slug> from qc-<k>`, in file order.
+export function replansOf(log: string, slug: string): number[] {
+  const ks: number[] = []
+  for (const m of log.matchAll(/^- [^|]*\|\s*(?:\[[A-Za-z0-9._-]+\] )?re-planned: ([A-Za-z0-9._-]+) from qc-(\d+)\b/gm)) if (m[1] === slug) ks.push(Number(m[2]))
+  return ks
 }
-// The crew's QC files that count toward its spend: a logged re-plan starts a fresh count, so only -qc-<k> and later count.
-export function countedQc(dir: string, slug: string, files: readonly QcFile[]): QcFile[] {
+// The k of the crew's newest logged re-plan, or undefined when none. `allowed` honours only the first that many lines, so a
+// re-plan past the cap starts no fresh count.
+export function replannedFrom(log: string, slug: string, allowed = Infinity): number | undefined {
+  const ks = replansOf(log, slug)
+  const n = Math.min(ks.length, Math.max(0, allowed))
+  return n === 0 ? undefined : ks[n - 1]
+}
+// How many re-plans a crew may take on the PM's word alone (0.47.0). A re-plan past it starts a fresh count only after the client
+// approves a `replan` inbox item that names the crew: each approval honours one more re-plan line.
+export const PM_REPLANS = 1
+// The k of the newest re-plan of the crew that starts a fresh count, or undefined when none does. The inbox is read only when the
+// crew has logged more re-plans than PM_REPLANS, so a run that keeps to the cap never reads it.
+export function honouredReplan(dir: string, slug: string): number | undefined {
   const p = `${dir}/decisions.md`
-  const k = existsSync(p) ? replannedFrom(readFileSync(p, 'utf8'), slug) : undefined
+  if (!existsSync(p)) return undefined
+  const log = readFileSync(p, 'utf8')
+  const ks = replansOf(log, slug)
+  if (ks.length <= PM_REPLANS) return ks[ks.length - 1]
+  return replannedFrom(log, slug, PM_REPLANS + replanApprovalsOf(dir, slug))
+}
+// The client's approvals of a re-plan past the cap for the crew in the session `dir` names; 0 when the inbox cannot be read.
+function replanApprovalsOf(dir: string, slug: string): number {
+  try {
+    return replanApprovals(dir, path.basename(flat(dir).replace(/\/+$/, '')), slug)
+  } catch {
+    return 0
+  }
+}
+// The crew's QC files that count toward its spend: an honoured re-plan starts a fresh count, so only -qc-<k> and later count.
+export function countedQc(dir: string, slug: string, files: readonly QcFile[]): QcFile[] {
+  const k = honouredReplan(dir, slug)
   return k === undefined ? [...files] : files.filter((f) => qcK(f.name) >= k)
 }
 // The first non-empty line of a report text, trimmed ('' when none), past a BOM and one leading
@@ -164,11 +192,10 @@ const uxReports = (slug: string, files: readonly QcFile[]): (QcFile & { n: numbe
     const m = /^(.*)-ux(?:-(\d+))?\.md$/.exec(f.name)
     return m !== null && m[1] === slug ? [{ ...f, n: m[2] === undefined ? 1 : Number(m[2]) }] : []
   })
-// The crew's UX: REWORK reports that count toward its spend. They follow the since rule of qcFails, and a logged
+// The crew's UX: REWORK reports that count toward its UX spend. They follow the since rule of qcFails, and an honoured
 // re-plan from qc-<k> counts only those modified at or after <slug>-qc-<k>.md (the bare <slug>-qc.md for k 1), as countedQc does.
 export function uxReworks(dir: string, slug: string, files: readonly QcFile[], since = 0): number {
-  const p = `${dir}/decisions.md`
-  const k = existsSync(p) ? replannedFrom(readFileSync(p, 'utf8'), slug) : undefined
+  const k = honouredReplan(dir, slug)
   let from = since
   if (k !== undefined) {
     const qc = files.find((f) => f.name === (k <= 1 ? `${slug}-qc.md` : `${slug}-qc-${k}.md`))
@@ -178,10 +205,14 @@ export function uxReworks(dir: string, slug: string, files: readonly QcFile[], s
   }
   return uxReports(slug, files).filter((f) => f.mtimeMs >= from && firstLine(f.text).startsWith('UX: REWORK')).length
 }
-// The crew's repair spend: its QC FAIL reports plus its UX: REWORK reports (client ruling: stress-test rounds add nothing).
+// The crew's QC repair spend: its counted QC FAIL reports (client ruling: stress-test rounds add nothing). UX reworks have their
+// own allowance since 0.47.0 (uxSpentOf), so a UX rework no longer uses up the QC fix round.
 export function spentOf(dir: string, slug: string, since = 0): number {
-  const files = reportsOf(dir, slug)
-  return qcFails(slug, countedQc(dir, slug, files), since) + uxReworks(dir, slug, files, since)
+  return qcFails(slug, countedQc(dir, slug, reportsOf(dir, slug)), since)
+}
+// The crew's UX repair spend: its counted UX: REWORK reports, held against uxAllowance.
+export function uxSpentOf(dir: string, slug: string, since = 0): number {
+  return uxReworks(dir, slug, reportsOf(dir, slug), since)
 }
 // The crew's newest direction, {label, text} of its highest-numbered ux report whose first non-empty line is
 // UX: DIRECTION, or null when it has none.

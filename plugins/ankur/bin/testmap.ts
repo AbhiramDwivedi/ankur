@@ -34,7 +34,7 @@ const TEST_DIRS = ['tests', 'test', '__tests__', 'spec', 'checks', 'e2e', 'fixtu
 const MANIFEST = /^(package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig(\.[^/]*)?\.json|jsconfig\.json|\.npmrc|\.nvmrc|\.node-version)$/
 const CONFIG = /\.config\.[cm]?[jt]s$|^\.(eslintrc|prettierrc|babelrc|swcrc|mocharc)/
 /** `.claude/ankur.json` keys that cannot steer which tests a check runs or how; a change to any other key runs the full suite */
-const REPO_CONFIG_LET_THROUGH: readonly string[] = ['architecture', 'adr', 'adrDir', 'featureMap', 'productDecisions', 'knowledgeDir', 'rulesDir', 'agentsIndex', 'knowledgeBudgets', 'agentCap', 'reworkAllowance', 'maxParallelCrews', 'merge', 'roles', 'deploy', 'writingSkill', 'promptOverrides', 'notify', 'pricing', 'budget', 'workTypes', 'intake', 'runEndRetro', 'fullRetroEvery']
+const REPO_CONFIG_LET_THROUGH: readonly string[] = ['architecture', 'adr', 'adrDir', 'featureMap', 'productDecisions', 'knowledgeDir', 'rulesDir', 'agentsIndex', 'knowledgeBudgets', 'agentCap', 'reworkAllowance', 'uxAllowance', 'maxParallelCrews', 'merge', 'roles', 'deploy', 'writingSkill', 'promptOverrides', 'notify', 'pricing', 'budget', 'workTypes', 'intake', 'runEndRetro', 'fullRetroEvery']
 /** package.json fields that describe the package and cannot change how it builds, installs or tests */
 // `name` is not metadata: npm workspaces and Node's self-reference through `exports` resolve imports by it
 const PACKAGE_LET_THROUGH: readonly string[] = ['version', 'description', 'keywords', 'author', 'contributors', 'license', 'homepage', 'repository', 'bugs', 'funding', 'private']

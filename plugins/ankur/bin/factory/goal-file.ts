@@ -69,3 +69,55 @@ export function withAcceptanceTest(goalText: string, command: string): string {
   const after = lines.slice(end).join('\n')
   return `${before}${before === '' ? '' : '\n'}${block}${after === '' ? '' : `\n${after}`}`.replace(/\n*$/, '\n')
 }
+
+// A crew's contract, the `## Contract` section the design engineer writes at plan time so the builder and QC work to one bar.
+// Each line is a "- " item with a label: `Requirement: <what must hold> | Test: <the acceptance-test title or assertion that
+// proves it>`, `Docs: <a feature-map entry, doc or rule file the crew must update>` (or `Docs: none`) and `Trust path: <path>`.
+// Items may be "- ", "* " or "1. "; bold markers are dropped and "Tests:" reads as "Test:". undefined when the goal file has
+// no such section; `{ error }` when the section holds no item, no Requirement, no Docs line, a Requirement with no Test, or
+// an item with another label.
+// Whether QC judges a crew, so it needs a contract: every crew of a plan before version 4, a crew with no process or a full
+// one, and a lean crew with qc true (a solo crew, and a lean crew without qc, has no QC). plan-check and start share it.
+export const qcJudges = (planVersion: unknown, c: { process?: unknown; qc?: unknown }): boolean =>
+  planVersion !== 4 || c.process === undefined || c.process === 'full' || (c.process === 'lean' && c.qc === true)
+// The goal-file text of a plan.json crew's `contract` lines (each one item, with or without its "- "), or '' when it has none
+export const contractTextOf = (lines: unknown): string =>
+  Array.isArray(lines) ? lines.filter((l) => typeof l === 'string' && l.trim() !== '').map((l) => `- ${String(l).trim().replace(/^-\s+/, '')}`).join('\n') : ''
+export type Contract = { requirements: { text: string; test: string }[]; docs: string[]; trust: string[] }
+const CONTRACT_LABELS = ['Requirement', 'Docs', 'Trust path'] as const
+// an item that starts with the word "none" (any case, with any reason after it) stands for no doc or no trust path
+const NONE = /^none\b/i
+export function contractOf(goalText: string): Contract | undefined | { error: string } {
+  const section = goalSections(goalText).Contract
+  if (section === undefined) return undefined
+  // a top-level item is "- ", "* " or "1. " at the margin; an indented item, or a plain line after an item, continues
+  // the item before it; a "### " subhead and plain lines before the first item are commentary, so a model's usual
+  // variations parse and only a line that would lose meaning is refused
+  const items: string[] = []
+  for (const line of section.split(/\r?\n/)) {
+    const t = line.trim()
+    if (t === '' || /^#{3,}\s/.test(t)) continue
+    if (/^(?:[-*]|\d+[.)])\s+/.test(line)) items.push(line.replace(/^(?:[-*]|\d+[.)])\s+/, '').trim())
+    else if (items.length > 0) items[items.length - 1] += ` ${t.replace(/^(?:[-*]|\d+[.)])\s+/, '')}`
+  }
+  if (items.length === 0) return { error: 'the "## Contract" section holds no "- " item; give each requirement the crew serves its own "- Requirement: ... | Test: ..." line and add a "- Docs:" line' }
+  const out: Contract = { requirements: [], docs: [], trust: [] }
+  let docsLine = false
+  for (const raw of items) {
+    const item = raw.replace(/\*\*/g, '').trim()
+    const m = /^(Requirement|Docs|Trust paths?)\s*:\s*(.*)$/i.exec(item)
+    if (!m) return { error: `the "## Contract" item "${raw}" has no label; start it with ${CONTRACT_LABELS.map((l) => `${l}:`).join(', ')}` }
+    const label = (/^trust/i.test(m[1] as string) ? 'Trust path' : CONTRACT_LABELS.find((l) => l.toLowerCase() === (m[1] as string).toLowerCase())) as (typeof CONTRACT_LABELS)[number]
+    const body = (m[2] as string).trim()
+    if (label === 'Requirement') {
+      const parts = /^(.*?)\s*\|\s*Tests?\s*:\s*(.*)$/i.exec(body)
+      if (!parts || (parts[1] as string).trim() === '' || (parts[2] as string).trim() === '') return { error: `the "## Contract" requirement "${body}" names no test; write it as "Requirement: <what must hold> | Test: <the acceptance-test title or assertion that proves it>"` }
+      out.requirements.push({ text: (parts[1] as string).trim(), test: (parts[2] as string).trim() })
+    } else if (body === '') return { error: `the "## Contract" item "${label}:" is empty; write ${label === 'Docs' ? '"Docs: none" when the crew changes no doc' : '"Trust path: none", or leave the line out, when the crew touches no trust path'}` }
+    else if (label === 'Docs') { docsLine = true; if (!NONE.test(body)) out.docs.push(body) }
+    else if (!NONE.test(body)) out.trust.push(body)
+  }
+  if (out.requirements.length === 0) return { error: 'the "## Contract" section names no requirement; give each requirement the crew serves its own "- Requirement: ... | Test: ..." line' }
+  if (!docsLine) return { error: 'the "## Contract" section has no "- Docs:" line; name each doc or feature-map entry the crew must update, or write "- Docs: none"' }
+  return out
+}

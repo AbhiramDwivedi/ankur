@@ -1452,7 +1452,7 @@ function scanClaudeSession(command: string, depth: number): boolean {
 }
 
 // The kinds the client resolves (`by: 'client'` in the inbox module's `KINDS`; a test pins the two lists together).
-export const CLIENT_KINDS = new Set(['client-question', 'scope-change', 'client-trigger', 'long-term-cost', 'budget', 'doctor-bundle', 'push-pr', 'prod-deploy', 'intake-triage'])
+export const CLIENT_KINDS = new Set(['client-question', 'scope-change', 'client-trigger', 'long-term-cost', 'budget', 'doctor-bundle', 'push-pr', 'prod-deploy', 'intake-triage', 'replan'])
 
 // The directories a command works in: the session cwd, and the target of every `cd` in it (each resolved against the one before).
 export function commandDirs(command: unknown, cwd: string): string[] {

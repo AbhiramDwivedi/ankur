@@ -188,7 +188,7 @@ const tagAgent = (res: Obj | undefined): string | undefined => stepAgent(res, ty
 
 export function recordEscalations(dir: string, wfRun: WfRun, crews: Obj[], results: Obj[] | undefined, plan: Obj): void {
   const events = existsSync(`${dir}/events.jsonl`) ? jsonLines(`${dir}/events.jsonl`) : []
-  const allowance = intOr(plan.reworkAllowance, 2, 0)
+  const allowance = intOr(plan.reworkAllowance, 1, 0)
   const since = runStart(plan as any) ?? 0
   for (const c of crews) {
     const slug = String(c.slug)

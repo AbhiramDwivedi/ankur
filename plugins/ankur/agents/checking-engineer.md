@@ -51,7 +51,9 @@ For each module the goal touches, the design engineer gives one verdict:
 
 A `change` verdict must name the existing interface that can't take the work, and why. Disagree with a `change` that names none, or whose named interface can take the work as an `extend`; an over-called change is the risk you are there to catch. Disagree with an `extend` when the work in fact does one of the `change` things above. Disagree when you see a simpler option the plan does not name, and name it. Agree otherwise. Cite the plan line, and the doc section or code symbol your reading rests on.
 
-A disagreement does not send the plan back. Only an acceptance test that could be gamed, or one that is a spelling pin (it greps the literal text of a source or test file instead of pinning a test's title and outcome, or an assertion's result), does. The client is asked only when one of these triggers holds:
+Read each crew's contract (its `contract` lines in `plan.json`, or its goal file's `## Contract` section once that is written) and check that every `Requirement` line names an assertion the crew's acceptance test makes; a Requirement no assertion proves is a gap. Name it in your report under the crew, with the assertion it needs.
+
+A disagreement does not send the plan back. Only an acceptance test that could be gamed, a contract Requirement no assertion of the acceptance test proves, or an acceptance test that is a spelling pin (it greps the literal text of a source or test file instead of pinning a test's title and outcome, or an assertion's result), does. The client is asked only when one of these triggers holds:
 
 - you disagree with a verdict and the design engineer's reason doesn't settle it;
 - a change breaks a declared principle in the architecture doc;

@@ -2,7 +2,7 @@
 // decisions. Moved unchanged from bin/factory.ts (0.31.0 item 5). Never imports factory.ts, whose top-level await would make an
 // import cycle.
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { isObj, need, readJson, str, usage } from '../core.ts'
+import { isObj, need, readJson, refuse, str, usage } from '../core.ts'
 import type { Flags, Obj } from '../core.ts'
 import { localTime } from '../../hooks/register.ts'
 import { SLUG } from './plan.ts'
@@ -296,4 +296,66 @@ export function cmdDecisions(f: Flags): Obj {
   // review 3: with --crew, whether the crew already passed its reply checkpoint, so a resume applies no reply it was told is late
   if (only !== undefined) return { decisions: list, checkpoint: SLUG.test(only) && existsSync(`${CREW_STATE(dir, only)}/checkpoint.json`) }
   return { decisions: list }
+}
+
+// factory product-calls --repo <checkout> --dir <ankur dir> --target <branch> [--dry]: writes the product calls of the run's merged
+// crews into the product decisions file (`productDecisions`, docs/knowledge/product-decisions.md by default) and commits it once
+// as `docs: record crew product calls`, so that bookkeeping is the factory's, not a builder's chore that QC fails a crew on. One
+// section per crew, `- Question:` and `- Answer:` lines, the answer ending with who decided, the main session's reply when it
+// changed the call, and the decision id. A call is skipped only when the file already holds its exact Question line followed by
+// its exact Answer (who decided and any change included; the id is left out, since ids restart in every run's ankur dir), so a
+// second run adds nothing and a different call with a reused id or a like question is still written. A call of a crew that did
+// not merge is left out: its code never landed. Run it on the target after stitch. It refuses when the checkout is not on
+// --target, or the file is untracked or has uncommitted changes, also when nothing is left to write; a failed add or commit puts
+// the file back. --dry writes nothing and needs no --target. Prints {ok, file,
+// recorded, skipped, committed, head?}.
+const flat = (v: unknown): string => String(v ?? '').replace(/\s+/g, ' ').trim()
+export function cmdProductCalls(f: Flags): Obj {
+  const repo = repoOf(f)
+  const rel = knowledgeCfgOf(repo).productDecisions
+  const file = `${repo.replace(/\/+$/, '')}/${rel}`
+  const existed = existsSync(file)
+  const before = existed ? readFileSync(file, 'utf8') : ''
+  const calls = (cmdDecisions({ dir: f.dir } as Flags).decisions as Obj[])
+    .filter((d) => typeof d.id === 'string' && typeof d.question === 'string' && typeof d.answer === 'string' && d.crewStatus === 'merged')
+  const answerOf = (d: Obj): string => `${flat(d.answer)} Decided by ${flat(d.by) || 'unknown'}${d.reply === 'change' ? `; the main session changed it: ${flat(d.note)}` : ''}`
+  const lines = before.split(/\r?\n/)
+  const has = (d: Obj): boolean => lines.some((l, k) => l === `- Question: ${flat(d.question)}` && (lines[k + 1] ?? '').startsWith(`- Answer: ${answerOf(d)} (`))
+  const fresh = calls.filter((d) => !has(d))
+  const skipped = calls.filter(has).map((d) => String(d.id))
+  const recorded = fresh.map((d) => String(d.id))
+  if (f.dry === true) return { ok: true, file: rel, recorded, skipped, committed: false, dry: true }
+  // the branch and the file's state are checked before "nothing to write", so a file a failed run left staged or changed
+  // is refused rather than read as every call already there
+  const target = typeof f.target === 'string' ? f.target : ''
+  if (target === '') throw usage('product-calls needs --target <branch>, the branch the run merges into')
+  const branch = run(repo, ['rev-parse', '--abbrev-ref', 'HEAD']).out.trim()
+  if (branch !== target) throw refuse({ ok: false, why: `the checkout is on ${branch || 'no branch'}, not the target ${target}; check out ${target} first` })
+  const dirty = run(repo, ['status', '--porcelain', '--', rel]).out
+  if (dirty.split('\n').some((l) => l.startsWith('?? '))) throw refuse({ ok: false, why: `${rel} is untracked; commit it or move it away first`, dirty })
+  if (dirty.trim() !== '') throw refuse({ ok: false, why: `commit or discard the changes to ${rel} first`, dirty })
+  if (fresh.length === 0) return { ok: true, file: rel, recorded, skipped, committed: false, dry: false }
+  const byCrew = new Map<string, Obj[]>()
+  for (const d of fresh) byCrew.set(String(d.crew), [...(byCrew.get(String(d.crew)) ?? []), d])
+  const day = new Date().toISOString().slice(0, 10)
+  const sections = [...byCrew].map(([crew, ds]) => [
+    `## ${crew}: product calls (${day})`,
+    '',
+    ...ds.flatMap((d) => [`- Question: ${flat(d.question)}`, `- Answer: ${answerOf(d)} (${String(d.id)}).`]),
+  ].join('\n'))
+  const head = before === '' ? '# Product decisions\n' : before.replace(/\s*$/, '\n')
+  mkdirSync(file.slice(0, file.lastIndexOf('/')), { recursive: true })
+  writeFileSync(file, `${head}\n${sections.join('\n\n')}\n`)
+  // a failed add or commit (a pre-commit hook, say) puts the file back as it was, unstaged, so a rerun starts clean
+  const undo = (why: string): never => {
+    run(repo, ['reset', '-q', '--', rel])
+    if (existed) writeFileSync(file, before)
+    else rmSync(file, { force: true })
+    throw usage(`${why}; ${rel} is back as it was, so fix that and run product-calls again`)
+  }
+  const add = run(repo, ['add', '--', rel])
+  if (add.status !== 0) undo(`git add failed: ${add.err}`)
+  const c = run(repo, ['commit', '-m', 'docs: record crew product calls', '--', rel])
+  if (c.status !== 0) undo(`git commit failed: ${c.err || c.out}`)
+  return { ok: true, file: rel, recorded, skipped, committed: true, head: run(repo, ['rev-parse', 'HEAD']).out }
 }

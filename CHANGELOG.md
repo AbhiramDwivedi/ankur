@@ -2,9 +2,17 @@
 
 Newest first. The [README](README.md) covers what Ankur does and how to use it. The plugin was called truss before 0.36.0 and foundry before 0.12.0; entries below 0.36.0 use the old names. <!-- ankur-allow-truss --> Since 0.27.0, every entry uses the role names of the project manager rename: the project manager leads a crew, and the program manager (PM) is the main session.
 
-## Unreleased
+## 0.47.0 (2026-12-14)
+
+A crew now gets one re-plan on the project manager's word. When a re-planned crew spends its QC rework allowance again, the project manager asks you with a `replan` item that lists the open findings, and each further re-plan needs your approval of such an item. A UX review REWORK now spends the crew's own UX allowance (`uxAllowance` in `.claude/ankur.json`, default 1) instead of the QC fix round, and the default QC rework allowance is 1. A crew over its UX allowance stops with `BLOCKED: UX rework allowance spent`; the project manager answers with a ruling at `ux-review`, and the resumed crew gets one more UX review that reads the ruling, with no extra fix round. A ruling given before the allowance is spent raises nothing, and an approved re-plan clears it. When a finding needs a code change, the project manager also answers at the task whose files change, which re-runs that task.
+
+The bar a crew is judged by is now set at plan time. The design engineer gives every crew that QC judges `contract` lines in the plan, and the crew goal file carries them in a `## Contract` section: each requirement with the test that proves it, the docs the crew must update and any trust path. `plan-check` refuses a judged crew whose goal file has no contract, and `factory start` refuses to start one. The builder sees the contract and checks its work against it before QC, and the QC engineer judges against the same lines.
 
 The factory floor's pane now opens on the Garden: the run drawn as a hillside. Each stage is a step up the hill from left to right, the summit is done, and every crew is a plant on its stage's step. A planned crew is a seed, a running crew a shoot that grows as its agents report, with a leaf per agent in its model's colour (purple Opus, teal Sonnet, gold Haiku, pink Fable). A crew whose QC passed carries a bud, a QC failure a red tip, a merged crew a bloom, a dropped crew a composted mound, and a stuck crew a frosted shoot. Lanterns hang beside crews that wait on you, and a row of stones under the grass lights up as work gets done. The sky lightens toward dawn as crews merge, and when every crew is in bloom the sun rises behind the summit. When a crew merges while you watch, its bloom bursts into petals and a toast names it. Under the picture are each crew's name and phase, the stages, what got done (blooms, QC passes, decisions, ADRs and the spend) and what waits on you; press a crew's name to open it in the Crews tab. `h` opens the Garden from any tab, and `0` still opens the dashboard. In iTerm2 3.5 or later, kitty and Ghostty the garden is a smooth picture; in a terminal that shows no pictures it draws itself in coloured half-block cells. The floor still only reads the run dir.
+
+The README now leads with why Ankur beats a plain Claude Code session, explains how a run works and which model does what, shows how to see and cap spend, and marks Ankur as alpha.
+
+Update with `claude plugin marketplace update ankur`, then `claude plugin update ankur@ankur`, then restart Claude Code.
 
 ## 0.46.0 (2026-12-01)
 

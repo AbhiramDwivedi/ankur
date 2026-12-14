@@ -10,7 +10,7 @@ import { releaseLease, takeLease, writeJsonAtomic } from '../lock.ts'
 import { profilesOf } from '../worktypes.ts'
 import { parsePlan, planVerdict, unbannered } from '../../hooks/register.ts'
 import { goalOf, RUN_GOAL } from '../../hooks/intake.ts'
-import { acceptanceCommand, goalSections } from './goal-file.ts'
+import { acceptanceCommand, contractOf, goalSections, qcJudges } from './goal-file.ts'
 import { guardedOf, isTestPath, mergeIn, operationInProgress, ownsOutside } from './crew.ts'
 import { CREW_STATE, learnedOf, readQuiet, setCrewState } from './decisions.ts'
 import { redRecord } from './finish.ts'
@@ -18,7 +18,7 @@ import { escalate, verifiedItems } from '../inbox.ts'
 import { buildPersonas } from './personas.ts'
 import { admission, heldOnBusy } from './admit.ts'
 import { excludeScratch } from './retire.ts'
-import { crewRunsOf, directionOf, eventsOf, factorySpawned, firstLine, isLive, labelFromOf, promptTask, runOf, runsNextTo, spentOf } from './runs.ts'
+import { crewRunsOf, directionOf, eventsOf, factorySpawned, firstLine, honouredReplan, isLive, labelFromOf, promptTask, runOf, runsNextTo, spentOf, uxSpentOf } from './runs.ts'
 import type { RunAgent, WfRun } from './runs.ts'
 import { archPath, baseOf, crewBranch as crewBranchOf, crewWorktree, gitOrFail, intOr, PLUGIN, repoOf, run, startDirOf } from './cli.ts'
 import { loadPlan, patchPlan } from './plan-file.ts'
@@ -133,6 +133,22 @@ export function uxOn(planUx: unknown, uxText: string): boolean {
   return uxText !== '' && !uxSaysOff(uxText)
 }
 
+// The UX spend at the PM's newest ruling at ux-review, <dir>/crews/<slug>/ux-ruling.json {spent, replan, ts}. A resume whose new
+// answers hold one at ux-review records the crew's UX spend at that moment; stage.js then holds the UX spend to the larger of
+// uxAllowance and that spend, so a crew stopped `BLOCKED: UX rework allowance spent` and resumed with a ruling, as the run skill
+// says, gets one review that reads it, with no fix round. An answer to an ordinary ux-review QUESTION records the spend it was given
+// at, which never raises the limit past uxAllowance. A ruling given before the crew's current honoured re-plan no longer counts.
+const UX_RULING_FILE = (dir: string, slug: string): string => `${CREW_STATE(dir, slug)}/ux-ruling.json`
+function saveUxRuling(dir: string, slug: string): void {
+  mkdirSync(CREW_STATE(dir, slug), { recursive: true })
+  writeJsonAtomic(UX_RULING_FILE(dir, slug), { spent: uxSpentOf(dir, slug), replan: honouredReplan(dir, slug) ?? null, ts: new Date().toISOString() })
+}
+export function uxRulingSpendOf(dir: string, slug: string): number | null {
+  const v = readQuiet(UX_RULING_FILE(dir, slug))
+  if (!isObj(v) || !Number.isInteger(v.spent) || (v.spent as number) < 0) return null
+  return (v.replan ?? null) === (honouredReplan(dir, slug) ?? null) ? (v.spent as number) : null
+}
+
 // A crew entry for stage.js; `resume`, `tasks`, `done`, `answers` and `prior` are the restart facts (fresh start: null and empty).
 // prior: [{at, branch}], an earlier member branch per task whose commits the crew branch lacks (priorBranches).
 // Per role, the larger next-free label number of two maps.
@@ -183,8 +199,10 @@ function crewEntry(c: StartCtx, crew: Obj, wt: string, extra: { resume: string |
     highImpact: (sections['High-impact paths'] ?? '').split('\n').map((l) => l.replace(/^\s*[-*]\s*/, '').replace(/`/g, '').trim()).filter((l) => l !== '' && !/^none\.?$/i.test(l)),
     stressTest: /^(yes|true)\b/i.test(sections['Stress test'] ?? '') || profile?.stressTest === true, ...(has('Approved scope') ? {} : { scope: '' }), worktree: wt, branch: crewBranchOf(c.repo, slug),
     base: baseOf(wt, c.settings.target), head: gitOrFail(c.repo, ['rev-parse', `refs/heads/${crewBranchOf(c.repo, slug)}`]), architecture: c.arch, adrs: c.adrs, resume: extra.resume, tasks: extra.tasks ?? [], done: extra.done ?? [], answers: extra.answers ?? [], prior: extra.prior ?? [],
-    spent: spentOf(c.dir, slug), labelFrom: mergeLabelFrom(labelFromOf(c.dir, slug), extra.runLabels ?? {}),
+    spent: spentOf(c.dir, slug), uxSpent: uxSpentOf(c.dir, slug), uxRulingSpend: uxRulingSpendOf(c.dir, slug), labelFrom: mergeLabelFrom(labelFromOf(c.dir, slug), extra.runLabels ?? {}),
     ux, livePage, direction: directionOf(c.dir, slug), members,
+    // the crew contract (the goal file's ## Contract section, '' when it has none): the builder brief quotes it and ends on a self-check against it
+    contract: (sections.Contract ?? '').trim(),
   }
 }
 // The refusal reason for a goal file whose `## Acceptance test` section is malformed (not exactly one fenced code block), else
@@ -241,7 +259,7 @@ function stageOut(c: StartCtx, entries: Obj[], projectManagers: Obj[], refused: 
   const warnings = [...stressWarnings(c, [...entries, ...projectManagers].map((e) => String(e.slug)), w), ...roleWarnings(c, entries, w, found.personas), ...memberWarnings(c, entries), ...found.warnings, ...draftQuestions(c, found.personas, entries)]
   saveWarned(c.dir, w)
   return {
-    ankur: { kind: 'stage', platform: process.platform, dir: c.dir, repo: c.repo, plugin: PLUGIN, target: c.settings.target, reworkAllowance: intOr(c.plan.reworkAllowance, 1, 0), roles: c.roles, personas: withoutDraftFiles(found.personas), ...docKeysOf(c.repo), ...knowledgeArgsOf(c.repo, true), staticChecks: staticConfigured(c.repo), scriptPath: c.scriptPath, crews: entries, ...(typeof c.plan.approvedAt === 'string' ? { approvedAt: c.plan.approvedAt } : {}) },
+    ankur: { kind: 'stage', platform: process.platform, dir: c.dir, repo: c.repo, plugin: PLUGIN, target: c.settings.target, reworkAllowance: intOr(c.plan.reworkAllowance, 1, 0), uxAllowance: intOr(configOf(c.repo).uxAllowance, 1, 0), roles: c.roles, personas: withoutDraftFiles(found.personas), ...docKeysOf(c.repo), ...knowledgeArgsOf(c.repo, true), staticChecks: staticConfigured(c.repo), scriptPath: c.scriptPath, crews: entries, ...(typeof c.plan.approvedAt === 'string' ? { approvedAt: c.plan.approvedAt } : {}) },
     held, projectManagers, ...(direct.length > 0 ? { direct } : {}), refused, stale, unfinished, warnings,
   }
 }
@@ -553,6 +571,8 @@ function cmdStartResume(f: Flags, c: StartCtx, slug: string, kind: string): Obj 
     const tasks = plan.tasks.map((t: unknown) => (isObj(t) && done.includes(String(t.name)) ? { name: t.name, role: t.role, effort: t.effort, files: t.files, after: t.after, ...(typeof t.brief === 'string' ? { brief: t.brief } : {}), ...(typeof t.persona === 'string' && t.persona !== '' ? { persona: t.persona } : {}) } : t))
     // answers and stale: an earlier member's stopped branch whose commits the crew branch lacks, so its resumed successor merges it
     const prior = rebuild ? priorBranches(runs.slice(plan.from), slug, wt, c.settings.target, done) : []
+    // a new ruling at ux-review records the UX spend it was given at, before the entry reads it (uxRulingSpendOf)
+    if (kind === 'answers' && (answers.slice(0, fresh) as Answer[]).some((a) => a.at === 'ux-review')) saveUxRuling(c.dir, slug)
     const entry = crewEntry(c, crew, wt, { resume: kind, tasks, done, answers, prior, runLabels: labelsOfRuns(runs, slug) })
     // review 2: what the crew's members reported before the restart (crew-learned) goes back in, so the knowledge step and QC still see
     // it; a result read earlier no longer holds for a crew that runs again
@@ -712,6 +732,16 @@ export function cmdStart(f: Flags): Obj {
     if (!existsSync(missingGoal)) {
       refused.push({ slug: String(crew.slug), reason: `the goal file ${missingGoal} is missing` })
       continue
+    }
+    // the crew contract: a crew QC judges starts only with a valid ## Contract section in its goal file, so the planner,
+    // tester, builder and QC all work to the bar the plan settled; the main session writes it from plan.json's contract
+    // lines. The crew stays planned, so writing the section and running start again starts it.
+    if (qcJudges(plan.version, crew)) {
+      const contract = contractOf(readFileSync(missingGoal, 'utf8'))
+      if (contract === undefined || 'error' in contract) {
+        refused.push({ slug: String(crew.slug), reason: contract === undefined ? `the goal file ${missingGoal} has no ## Contract section; QC judges this crew, so copy its contract lines from plan.json into a ## Contract section and start again` : `the goal file ${missingGoal}: ${contract.error}` })
+        continue
+      }
     }
     const adm = heldOnBusy(() => admission(dir, repo, plan, crew, 'start', wasRunning.length + entries.length + projectManagers.length + direct.length))
     if (!adm.admitted) {
