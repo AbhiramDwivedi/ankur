@@ -5,7 +5,7 @@
 import { atom, read, update } from 'claude-code'
 import type { On } from 'claude-code'
 
-import type { FloorView, Tab } from './types.ts'
+import type { Bloomed, FloorView, Pictures, Tab } from './types.ts'
 import type { FillView, ReadLate } from '../../types/index.d.ts'
 import { CHECK_MS, crewFill, inspected, openFill, readItem, refusedBy, stuckActions, type Verb } from './actions.ts'
 import { createDiscovery, createLoader, emptyView, fixtureView, slash, type Fs } from './load.ts'
@@ -13,6 +13,9 @@ import { band, glance, pane } from './view.tsx'
 import { bandColumns } from './view/band.tsx'
 import { PREVIEW_KEY, crewKey, scrollStep } from './style.ts'
 import { TEXT } from './text.ts'
+import { GARDEN_KEY, paintOf, sizeOf } from './garden/view.tsx'
+import { BURST_SECONDS, gardenOf } from './garden/scene.ts'
+import { frameOf, type Size } from './garden/frame.ts'
 
 const PANE = 'ankur-floor'
 // the `key` of the band's Floor Button: the AbovePrompt hook passes it to band(), and `ui.press` matches on it
@@ -24,7 +27,7 @@ const OPEN_COLUMNS = 400
 const OPEN_ROWS = 60
 
 const view = atom({ plugin: 'ankur', key: 'view' } as const, emptyView(), { shape: 'view-4' })
-const tab = atom({ plugin: 'ankur', key: 'tab' } as const, 'dashboard' as Tab, { shape: 'tab-2' })
+const tab = atom({ plugin: 'ankur', key: 'tab' } as const, 'garden' as Tab, { shape: 'tab-3' })
 const expanded = atom({ plugin: 'ankur', key: 'expanded' } as const, null as string | null, { shape: 'exp-1' })
 const showDone = atom({ plugin: 'ankur', key: 'showDone' } as const, false, { shape: 'done-1' })
 const diagram = atom({ plugin: 'ankur', key: 'diagram' } as const, 0, { shape: 'diag-1' })
@@ -40,12 +43,67 @@ const fill = atom({ plugin: 'ankur', key: 'fill' } as const, null as FillView | 
 // a read that failed after a good one: the pane keeps the last good numbers and names the failed read
 const readLate = atom({ plugin: 'ankur', key: 'readLate' } as const, null as ReadLate | null, { shape: 'late-1' })
 
+// how the garden draws: pixels until a blit says this terminal draws the Image's alt, then half-block cells
+const pictures = atom({ plugin: 'ankur', key: 'pictures' } as const, 'image' as Pictures, { shape: 'pic-1' })
+// the crew that merged last while the floor watched, for the garden's burst of petals
+const bloomed = atom({ plugin: 'ankur', key: 'bloomed' } as const, null as Bloomed | null, { shape: 'bloom-1' })
+
+// The garden's animation: what the last draw of the Garden tab showed, so a tick can paint the next frame at its size. Null
+// while the tab is not drawn. `checked` turns true once a blit has said whether this terminal shows the picture.
+interface Shown { view: FloorView; size: Size; mode: Pictures; bloomed: Bloomed | null; expanded: string | null }
+let shown: Shown | null = null
+let checked = false
+let lastFrameAt = 0
+// A frame a second while the garden only sways; four a second while a crew's petals burst.
+const FRAME_MS = 1000
+const BURST_FRAME_MS = 250
+const TICK_MS = 250
+
+// Paints and blits the garden's next frame. A blit that says the terminal draws the Image's alt switches the garden to cells;
+// any other refusal stops the animation until the tab is drawn again.
+async function animate($: any): Promise<void> {
+  const s = shown
+  if (s === null) return
+  const now = await $.clock.now()
+  const bursting = s.bloomed !== null && now - s.bloomed.at < BURST_SECONDS * 1000
+  if (checked && now - lastFrameAt < (bursting ? BURST_FRAME_MS : FRAME_MS)) return
+  lastFrameAt = now
+  const frame = frameOf(gardenOf(s.view), s.size, s.mode, paintOf({ bloomed: s.bloomed, nowMs: now, expanded: s.expanded }))
+  try {
+    const res = await $.ui.blit(frame.kind === 'image'
+      ? { requestId: PANE, key: GARDEN_KEY, source: { rgba: frame.rgba, width: frame.width, height: frame.height } }
+      : { requestId: PANE, key: GARDEN_KEY, cells: frame.cells })
+    checked = true
+    if (res?.deny === undefined) return
+    if (res.fix === 'tmux-passthrough') $.ui.log(`floor: tmux holds the garden's picture back: ${res.deny}`)
+    if (s.mode === 'image' && /\balt\b/i.test(String(res.deny))) {
+      shown = null
+      await update($, pictures, () => 'cells' as Pictures)
+      return
+    }
+    shown = null
+  } catch (err) {
+    $.ui.log(`floor: the garden could not draw its next frame: ${err}`)
+    shown = null
+  }
+}
+
 // the slice of $.fs the floor reads with, built where a hook calls it (a const bound to a function, so the engine's scan follows `$` into it)
 // The session's id, or undefined when the engine gives none: the floor then shows the newest run.
 const sessionIdOf = async ($: any): Promise<string | undefined> => {
   try {
     const id = await $.session.id()
     return typeof id === 'string' && id !== '' ? id : undefined
+  } catch {
+    return undefined
+  }
+}
+
+// The terminal's cell size in pixels, when it has said: the garden paints its picture in the cells' own proportion.
+const cellPixelsOf = async ($: any): Promise<{ width: number; height: number } | undefined> => {
+  try {
+    const got = (await read($, { plugin: 'engine', key: 'cellPixels' } as any)) as any
+    return got && typeof got.width === 'number' && typeof got.height === 'number' ? got : undefined
   } catch {
     return undefined
   }
@@ -208,6 +266,17 @@ async function act($: any, line: string): Promise<void> {
   }
 }
 
+// A crew that merged between two reads of the same run: the garden bursts its petals and a toast names it.
+async function bloom($: any, before: FloorView, after: FloorView): Promise<void> {
+  if (before.source === 'none' || before.dir !== after.dir) return
+  const was = new Set(before.crews.filter(c => c.status === 'merged').map(c => c.slug))
+  const now = after.crews.find(c => c.status === 'merged' && !was.has(c.slug))
+  if (now === undefined) return
+  const at = await $.clock.now()
+  await update($, bloomed, () => ({ slug: now.slug, at }))
+  $.ui.toast(TEXT.toast.bloomed(now.slug))
+}
+
 // Every hook of the floor, in order.
 export function setupFloor(on: On): void {
   const loader = createLoader()
@@ -293,8 +362,11 @@ export function setupFloor(on: On): void {
       const first = await refresh(fs, await $.clock.now())
       if (first !== null) await update($, view, () => first)
       if (lateChanged()) await update($, readLate, () => late)
+      $.clock.every(TICK_MS, () => void animate($))
       $.clock.every(POLL_MS, async () => {
+        const before = await read($, view)
         const got = await refresh(fs, await $.clock.now())
+        if (got !== null) await bloom($, before, got)
         if (got !== null) await update($, view, () => got)
         if (lateChanged()) await update($, readLate, () => late)
       })
@@ -340,6 +412,8 @@ export function setupFloor(on: On): void {
     const el = $.ui.resolve(e) as any
     const v = await read($, view)
     if (e.props.placement === 'widget') return glance(el, v)
+    const nowMs = await $.clock.now()
+    const cellPixels = await cellPixelsOf($)
     const columns = e.props.bodyColumns ?? 80
     const line = await read($, preview)
     const open = await read($, expanded)
@@ -360,6 +434,10 @@ export function setupFloor(on: On): void {
         columns,
         ...(e.props.scroll?.bodyRows === undefined ? {} : { rows: e.props.scroll.bodyRows }),
         scrollStep: scrollStep(columns),
+        pictures: await read($, pictures),
+        bloomed: await read($, bloomed),
+        nowMs,
+        ...(cellPixels === undefined ? {} : { cellPixels }),
       },
       {
         onTab: t => void Promise.all([update($, tab, () => t), closeFill($)]).then(() => focusTab($, t)),
@@ -372,8 +450,13 @@ export function setupFloor(on: On): void {
         onPickInbox: (verb, id) => void openInbox($, verb, id),
         onSelect: id => void Promise.all([update($, selected, () => id), closeFill($)]),
         onAct: line => void act($, line),
+        onOpenCrew: slug => void Promise.all([update($, expanded, () => slug), update($, tab, () => 'crews' as Tab), closeFill($)]).then(() => focusTab($, 'crews')),
       },
     )
+    const d = { columns, rows: e.props.scroll?.bodyRows as number | undefined, cellPixels }
+    shown = (await read($, tab)) === 'garden' && v.source !== 'none'
+      ? { view: v, size: sizeOf(d), mode: await read($, pictures), bloomed: await read($, bloomed), expanded: await read($, expanded) }
+      : null
     revealStep($, previewReveal, line, holdsKey(tree, PREVIEW_KEY), () => revealPreview($))
     revealStep($, crewReveal, open, open !== null && holdsKey(tree, crewKey(open)), () => revealCrew($, open as string))
     return tree

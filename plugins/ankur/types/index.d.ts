@@ -77,7 +77,7 @@ export type FloorView = {
   error: string | null
 }
 
-export type Tab = 'dashboard' | 'crews' | 'move' | 'decisions' | 'adrs' | 'design'
+export type Tab = 'garden' | 'dashboard' | 'crews' | 'move' | 'decisions' | 'adrs' | 'design'
 
 // The action preview the floor has open: the exact line to put in the prompt box and where the check of it stands.
 // `item` is an inbox item's id, or a stuck crew's slug when `verb` is null (a stuck-crew message). `code` is what the
@@ -98,6 +98,11 @@ export type FillView = {
 // (`message`, a whole line) and when the last good read was (`goodAt`, ms).
 export type ReadLate = { message: string; goodAt: number }
 
+// How the garden draws its picture: pixels where the terminal shows images, half-block cells where it does not.
+export type Pictures = 'image' | 'cells'
+// A crew that merged while the floor watched, and when (ms): the garden bursts its petals and the toast says so.
+export type Bloomed = { slug: string; at: number }
+
 // what ankur keeps in the session's $.state, so it survives a hot reload of the hooks module;
 // the floor's keys hold what its band and pane show
 declare module 'claude-code' {
@@ -114,6 +119,8 @@ declare module 'claude-code' {
       preview: Shaped<string | null>
       fill: Shaped<FillView | null>
       readLate: Shaped<ReadLate | null>
+      pictures: Shaped<Pictures>
+      bloomed: Shaped<Bloomed | null>
     }
   }
 }

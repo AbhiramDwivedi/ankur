@@ -106,7 +106,7 @@ export const crewKey = (slug: string): string => `t${slug}`
 
 // One table of hotkeys, by site. A test asserts no two Buttons drawn at once share a key.
 export const HOTKEY = {
-  tabs: { crews: 'c', move: 'y', decisions: 'd', adrs: 'a', design: 'g' },
+  tabs: { garden: 'h', crews: 'c', move: 'y', decisions: 'd', adrs: 'a', design: 'g' },
   crews: { done: 'f' },
   actions: { restart: 'r', successor: 's', replan: 'p', ask: 'k' },
   inbox: { approve: 'p', reject: 'r', own: 'w' },

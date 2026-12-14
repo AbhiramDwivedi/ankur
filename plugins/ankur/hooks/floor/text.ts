@@ -6,7 +6,7 @@ const GAP = '  '
 // Every English string the floor shows the client.
 export const TEXT = {
   tabs: {
-    dashboard: 'Dashboard', crews: 'Crews', move: 'Your move', decisions: 'Decisions', adrs: 'ADRs', design: 'Design',
+    garden: 'Garden', dashboard: 'Dashboard', crews: 'Crews', move: 'Your move', decisions: 'Decisions', adrs: 'ADRs', design: 'Design',
     withCount: (label: string, n: number) => `${label} (${n})`,
   },
   // The dashboard: the pane's first view.
@@ -68,7 +68,25 @@ export const TEXT = {
   finished: (date: string) => `finished ${date}`,
   // the pane's line when it shows the repo's live run and this session's own run is over
   yourRunFinished: (date: string) => `your run finished ${date}`,
-  toast: { filled: 'Line put in your prompt box' },
+  toast: { filled: 'Line put in your prompt box', bloomed: (slug: string) => `${slug} bloomed: merged` },
+  // The garden: the run as a hillside, a plant per crew, the summit as done.
+  garden: {
+    alt: (merged: number, total: number) => `The run as a garden: ${merged} of ${total} crews in bloom`,
+    phase: {
+      seed: 'seed', growing: 'growing', bud: 'QC passed', red: 'QC failed', bloom: 'in bloom', composted: 'composted',
+      frozen: (min: number) => `stuck ${min}m`,
+    },
+    stage: (n: number | null, state: 'bloom' | 'growing' | 'ahead') =>
+      `${n === null ? 'NO STAGE' : `STAGE ${n}`} · ${state === 'bloom' ? 'IN BLOOM' : state === 'growing' ? 'GROWING' : 'NOT STARTED'}`,
+    doneHead: 'WHAT GOT DONE',
+    allBloom: 'Every crew is in bloom',
+    tally: { bloom: (n: number) => `${n} in bloom`, qc: (n: number) => `${n} QC ${n === 1 ? 'pass' : 'passes'}`,
+      decisions: (n: number) => `${n} ${n === 1 ? 'decision' : 'decisions'}`, adrs: (n: number) => `${n} ${n === 1 ? 'ADR' : 'ADRs'}`,
+      composted: (n: number) => `${n} composted`, spent: (usd: string) => `${usd} spent`, since: (time: string) => `since you approved the plan at ${time}` },
+    needs: (n: number) => `${n} ${n === 1 ? 'lantern' : 'lanterns'}: waiting on you`,
+    hint: "Press a crew's name to open it.",
+    legend: 'Leaves: purple Opus · teal Sonnet · gold Haiku · pink Fable',
+  },
   // The action preview. A message is a bold head and a plain tail. A line is only ever put in the prompt box, never sent.
   preview: {
     lead: 'Puts this line in your prompt box. Nothing is sent until you press Enter there.',
