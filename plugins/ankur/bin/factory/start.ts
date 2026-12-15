@@ -12,7 +12,7 @@ import { parsePlan, planVerdict, unbannered } from '../../hooks/register.ts'
 import { goalOf, RUN_GOAL } from '../../hooks/intake.ts'
 import { acceptanceCommand, contractOf, goalSections, qcJudges } from './goal-file.ts'
 import { guardedOf, isTestPath, mergeIn, operationInProgress, ownsOutside } from './crew.ts'
-import { CREW_STATE, learnedOf, readQuiet, setCrewState } from './decisions.ts'
+import { CREW_STATE, followUpsOf, learnedOf, readQuiet, setCrewState } from './decisions.ts'
 import { redRecord } from './finish.ts'
 import { escalate, verifiedItems } from '../inbox.ts'
 import { buildPersonas } from './personas.ts'
@@ -577,6 +577,9 @@ function cmdStartResume(f: Flags, c: StartCtx, slug: string, kind: string): Obj 
     // review 2: what the crew's members reported before the restart (crew-learned) goes back in, so the knowledge step and QC still see
     // it; a result read earlier no longer holds for a crew that runs again
     entry.learned = learnedOf(c.dir, slug)
+    // the QC follow-ups an earlier run of the crew found (crew-follow-ups) still ride on its result
+    const followUps = followUpsOf(c.dir, slug)
+    if (followUps.length) entry.followUps = followUps
     entry.headBefore = headBefore
     if (syncConflicts !== undefined) entry.syncConflicts = syncConflicts
     entry.freshAnswers = fresh

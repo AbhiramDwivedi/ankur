@@ -2,6 +2,16 @@
 
 Newest first. The [README](README.md) covers what Ankur does and how to use it. The plugin was called truss before 0.36.0 and foundry before 0.12.0; entries below 0.36.0 use the old names. <!-- ankur-allow-truss --> Since 0.27.0, every entry uses the role names of the project manager rename: the project manager leads a crew, and the program manager (PM) is the main session.
 
+## 0.48.0 (2026-12-15)
+
+The QC engineer and the stage now judge a crew by one rulebook, `agents/qc-engineer.md`, and the stage holds every FAIL to it in code. A finding fails the crew only when its label names one of the five causes (broken behaviour, security, data loss, a missed goal or requirement, work outside the goal) and it cites a file, symbol, hunk or contract requirement, or when it is a written-rule finding that holds. The QC brief no longer adds causes of its own: a missing feature-map entry, a wrong doc line outside a docs crew and an unexplained guard are notes, and work in a non-goal fails only when it changes behaviour.
+
+A finding is never dropped for its form. When a FAIL has a finding the stage can't read, or none that holds, a fresh QC engineer is asked once in that QC round, told which findings held and why the others didn't count. The findings that held go to the fix round whatever the fresh QC rules. After that one re-ask, a FAIL with nothing that holds stops and asks the program manager, listing its findings, and a finding still out of form goes to the fix round.
+
+The second QC round stays on the fix. Its brief lists the findings the fix round got, and each new finding names one scope: still open from before, brought in by the fix, or in code the fix didn't touch. A defect in untouched code fails the crew only for security, data loss or a trust path; anything else there is a follow-up. Follow-ups ride on the crew result, are saved with the crew so a resumed run keeps them, and the run report lists them for a later goal. Every fix builder is also told to fix every other instance of the same defect in the crew's diff.
+
+Update with `claude plugin marketplace update ankur`, then `claude plugin update ankur@ankur`, then restart Claude Code.
+
 ## 0.47.0 (2026-12-14)
 
 A crew now gets one re-plan on the project manager's word. When a re-planned crew spends its QC rework allowance again, the project manager asks you with a `replan` item that lists the open findings, and each further re-plan needs your approval of such an item. A UX review REWORK now spends the crew's own UX allowance (`uxAllowance` in `.claude/ankur.json`, default 1) instead of the QC fix round, and the default QC rework allowance is 1. A crew over its UX allowance stops with `BLOCKED: UX rework allowance spent`; the project manager answers with a ruling at `ux-review`, and the resumed crew gets one more UX review that reads the ruling, with no extra fix round. A ruling given before the allowance is spent raises nothing, and an approved re-plan clears it. When a finding needs a code change, the project manager also answers at the task whose files change, which re-runs that task.

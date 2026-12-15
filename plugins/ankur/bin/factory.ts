@@ -35,6 +35,7 @@ const CORE_COMMANDS: Record<string, Cmd> = {
   consolidate: async (f) => (await import('./factory/consolidate.ts')).cmdConsolidate(f),
   'knowledge-commit': async (f) => (await import('./factory/decisions.ts')).cmdKnowledgeCommit(f),
   'crew-learned': async (f) => (await import('./factory/decisions.ts')).cmdCrewLearned(f),
+  'crew-follow-ups': async (f) => (await import('./factory/decisions.ts')).cmdCrewFollowUps(f),
   decisions: async (f) => (await import('./factory/decisions.ts')).cmdDecisions(f),
   'product-calls': async (f) => (await import('./factory/decisions.ts')).cmdProductCalls(f),
   settings: async (f) => (await import('./factory/plan.ts')).cmdSettings(f),
