@@ -488,6 +488,7 @@ Report exactly these, before anything leaves the machine:
 - what merged where;
 - the checks and their results, and each QC engineer's verdict;
 - the real defects and risks still open: FAIL causes left unfixed, `LONG-TERM-COST` items, and the high-impact files that changed;
+- the follow-ups, with their count: each crew result's `followUps` list, the QC findings that went to no fix round (a later round found them in code the fix did not touch, and they were not cause 2 or 3 or a trust path) and each `- FOLLOW-UP:` note a QC wrote. A finding that missed the finding form is never a follow-up: it is asked again, then fixed. Each is a candidate for a later goal, never fixed in this run;
 - the retro counts, each `RECURRED:` line, the `due` line, and the PM's retro call with its reason.
 
 Surface a suggestion only when it bears on these risks, with its evidence and an honest size. Every other suggestion and note is logged as dropped in `decisions.md`, and never listed in the report.

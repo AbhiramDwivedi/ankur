@@ -1,4 +1,4 @@
-// Crew decisions and per-crew state: crew-decision, decision-reply, decision-ack, knowledge-commit, crew-learned,
+// Crew decisions and per-crew state: crew-decision, decision-reply, decision-ack, knowledge-commit, crew-learned, crew-follow-ups,
 // decisions. Moved unchanged from bin/factory.ts (0.31.0 item 5). Never imports factory.ts, whose top-level await would make an
 // import cycle.
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -48,6 +48,22 @@ export function learnedOf(dir: string, slug: string): Obj[] {
       return []
     }
   })
+}
+// the crew's follow-ups (crew-follow-ups): QC findings in code the fix diff did not touch, kept for after the merge, one JSON string a line
+export function followUpsOf(dir: string, slug: string): string[] {
+  const p = `${CREW_STATE(dir, slug)}/follow-ups.jsonl`
+  if (!existsSync(p)) return []
+  const out: string[] = []
+  for (const l of readFileSync(p, 'utf8').split('\n')) {
+    if (l.trim() === '') continue
+    try {
+      const v = JSON.parse(l)
+      if (typeof v === 'string' && v.trim() !== '' && !out.includes(v)) out.push(v)
+    } catch {
+      // a torn line is skipped
+    }
+  }
+  return out
 }
 export function setCrewState(dir: string, slug: string, state: 'finished' | 'stopped' | null): void {
   const p = `${CREW_STATE(dir, slug)}/state.json`
@@ -264,6 +280,26 @@ export function cmdCrewLearned(f: Flags): Obj {
   mkdirSync(CREW_STATE(dir, slug), { recursive: true })
   appendFileSync(`${CREW_STATE(dir, slug)}/learned.jsonl`, items.map((i) => JSON.stringify(i) + '\n').join(''))
   return { slug, added: items.length, total: learnedOf(dir, slug).length }
+}
+// factory crew-follow-ups --slug <slug> --add=<json array of strings>: appends the crew's QC follow-ups (defects in code a fix round did not
+// touch, which a later QC round does not rule on). The list survives a restart of the crew's run: start --resume hands it back as
+// followUps, so the crew's result still reports them. Prints {slug, added, total}.
+export function cmdCrewFollowUps(f: Flags): Obj {
+  const dir = dirOf(f)
+  const slug = need(f, 'slug')
+  if (!SLUG.test(slug)) throw usage(`--slug ${slug} is not a crew slug`)
+  let items: unknown
+  try {
+    items = JSON.parse(need(f, 'add'))
+  } catch {
+    throw usage('--add is not JSON')
+  }
+  if (!Array.isArray(items) || items.length === 0 || items.some((i) => typeof i !== 'string' || i.trim() === '')) throw usage('--add must be a JSON array of at least one non-empty string')
+  const have = followUpsOf(dir, slug)
+  const fresh = [...new Set((items as string[]).map((i) => i.trim()))].filter((i) => !have.includes(i))
+  mkdirSync(CREW_STATE(dir, slug), { recursive: true })
+  if (fresh.length) appendFileSync(`${CREW_STATE(dir, slug)}/follow-ups.jsonl`, fresh.map((i) => JSON.stringify(i) + '\n').join(''))
+  return { slug, added: fresh.length, total: have.length + fresh.length }
 }
 // d-<crew>-<n> in the order they were made: by crew, then n as a number.
 function byDecisionId(a: string, b: string): number {

@@ -381,7 +381,7 @@ const seededLearned = (list) =>
     .map((i) => ({ kind: i.kind, text: i.text.trim(), source: typeof i.source === 'string' ? i.source : '', ...(typeof i.target === 'string' && i.target.trim() ? { target: i.target.trim() } : {}), task: typeof i.task === 'string' && i.task ? i.task : 'earlier run', member: typeof i.member === 'string' && i.member ? i.member : 'earlier run' }))
 
 function makeCrew(entry) {
-  return { e: entry, slug: entry.slug, step: 'red', counters: {}, fails: 0, uxFails: 0, head: null, proofs: [], stressTest: null, deferred: Array.isArray(entry.deferred) ? entry.deferred : [], lock: Promise.resolve(), halted: null, direction: directionOf(entry), uxReview: null, greenOut: '', learned: seededLearned(entry.learned), fallbacks: [], decisions: [], asked: new Set(), calls: {}, checkpointed: false, sourceChanges: [], lint: null, lintHead: null, static: null, stepEnds: [] }
+  return { e: entry, slug: entry.slug, step: 'red', counters: {}, fails: 0, uxFails: 0, head: null, proofs: [], stressTest: null, deferred: Array.isArray(entry.deferred) ? entry.deferred : [], lock: Promise.resolve(), halted: null, direction: directionOf(entry), uxReview: null, greenOut: '', learned: seededLearned(entry.learned), followUps: Array.isArray(entry.followUps) ? entry.followUps.filter((l) => typeof l === 'string' && l.trim() !== '') : [], fallbacks: [], decisions: [], asked: new Set(), calls: {}, checkpointed: false, sourceChanges: [], lint: null, lintHead: null, static: null, stepEnds: [] }
 }
 
 // stage.js has no clock: finish reads the time a step ended from the transcript of the last agent that returned while the crew was at it.
@@ -423,7 +423,7 @@ function noPersonaOf(crew, role) {
 }
 
 function stopResult(crew, err) {
-  const ux = { ...(uxOn(crew) && crew.uxReview ? { ux: uxResult(crew) } : {}), ...(crew.ltc && crew.ltc.length ? { longTermCosts: crew.ltc } : {}), ...decisionsResult(crew), ...knowledgeResult(crew, true), ...stepEndsOf(crew) }
+  const ux = { ...(uxOn(crew) && crew.uxReview ? { ux: uxResult(crew) } : {}), ...(crew.ltc && crew.ltc.length ? { longTermCosts: crew.ltc } : {}), ...(crew.followUps && crew.followUps.length ? { followUps: crew.followUps } : {}), ...decisionsResult(crew), ...knowledgeResult(crew, true), ...stepEndsOf(crew) }
   if (err instanceof Stop) return { slug: crew.slug, state: 'stopped', tag: err.tag, text: err.text, at: err.at, ...ux }
   const text = err && err.message ? String(err.message) : String(err)
   return { slug: crew.slug, state: 'stopped', tag: 'BLOCKED', text, at: crew.step, ...ux }
@@ -2090,10 +2090,17 @@ async function rulingStep(crew, membersRan) {
 }
 
 // the findings of a report: one per "- " line (with its continuation lines); a text with no bullet is one finding
+// (the same split as reportFindings in qc.js: a quoted diff line, an indented line or a fenced line stays with its finding)
 function findingsOf(text) {
   const out = []
+  let fence = false
   for (const line of String(text || '').replace(/\r/g, '').split('\n')) {
-    if (line.startsWith('- ')) out.push(line)
+    if (/^\s*(```|~~~)/.test(line)) {
+      fence = !fence
+      if (out.length) out[out.length - 1] += `\n${line}`
+      continue
+    }
+    if (!fence && /^(?:[-*]|\d{1,2}[.)]) (?=\S)/.test(line)) out.push(line.replace(/^(?:\*|\d{1,2}[.)]) /, '- '))
     else if (line.trim() !== '' && out.length) out[out.length - 1] += `\n${line}`
   }
   return out.length ? out : String(text || '').trim() ? [String(text).trim()] : []
@@ -2101,8 +2108,8 @@ function findingsOf(text) {
 
 // the defects of a findings list, which get a regression case from the tester before the builder fixes them.
 // Every stress-test finding is a real defect (test gaps go under ## Notes); a QC finding is one when it is rated bug or risk,
-// or labelled cause 1, 2 or 3 anywhere in its bold label (`- **Cause 4, missed goal, and cause 2, security (...).**` counts; cause 4 or 5 alone does not).
-const DEFECT_RE = /^-\s*(?:`[^`]*`|\S+)?\s*:?\s*(?:\*\*)?\b(?:bug|risk)\b|^-\s*\*\*[^*]*?\bcause\s+[123]\b/i
+// or labelled cause 1, 2 or 3 anywhere in its bold label (or in a plain `- Cause 1, ...:` label) (`- **Cause 4, missed goal, and cause 2, security (...).**` counts; cause 4 or 5 alone does not).
+const DEFECT_RE = /^-\s*(?:`[^`]*`|\S+)?\s*:?\s*(?:\*\*)?\b(?:bug|risk)\b|^-\s*\*\*[^*]*?\bcauses?\s+(?:\d\s*(?:,|and|&|\/|or|\+)\s*)*[123]\b|^-\s*\*\*[^*(]*?\b(?:broken behaviou?r|security|data[- ]loss)\b|^-\s+causes?\s+(?:\d\s*(?:,|and|&|\/|or|\+)\s*)*[123]\b[^:\n]*:/i
 const qcDefect = (f) => DEFECT_RE.test(f)
 
 // the tester's part of a fix round: the findings that name its files, and a regression case first for each defect
@@ -2119,10 +2126,14 @@ function regressionDetail(crew, header, mine, defects) {
   ].join('\n')
 }
 
+// the fix builder fixes the defect, not only the instance a finding cites, so the next QC does not find its sibling
+const SWEEP_LINE = "Fix each finding where it is cited and every other instance of the same defect in this crew's diff (git diff <base>...HEAD, with <base> the merge base with the target): search the diff for it. Name each further instance you fixed in your proof. Do not change code outside the crew's diff for this."
+
 // QC and stress-test findings: those naming a tester task file, and a regression case for each defect, go to a
 // tester fix member first, the rest to a builder fix member. isDefect picks the defects; a crew with no tester files has no tester,
 // so its builder writes the regression cases (it may add tests).
 async function fixFindings(crew, what, header, findingsText, wholeDetail, isDefect = qcDefect) {
+  wholeDetail = `${wholeDetail}\n\n${SWEEP_LINE}`
   const tf = testerFiles(crew)
   const all = findingsOf(findingsText)
   const mine = tf.length ? all.filter((f) => tf.some((file) => namesFile(f, file))) : []
@@ -2137,7 +2148,7 @@ async function fixFindings(crew, what, header, findingsText, wholeDetail, isDefe
   const rest = all.filter((f) => !mine.includes(f) || namesCode(f, tf))
   if (!rest.length) return
   const cases = defects.length ? `\n\nA tester has committed a regression case for each defect above, failing on purpose; make them pass by fixing the code, and never edit them.` : ''
-  await fixBuilder(crew, what, `${header}\n${rest.join('\n')}${cases}`, 'builder', '', undefined, true)
+  await fixBuilder(crew, what, `${header}\n${rest.join('\n')}${cases}\n\n${SWEEP_LINE}`, 'builder', '', undefined, true)
   await testsBackstop(crew, what)
 }
 
@@ -2734,7 +2745,7 @@ function sourceChangesOf(parsed) {
 }
 
 // what in a doc blocks QC and what does not
-const DOC_DRIFT_LINE = 'Doc drift: a `verified` stamp behind the head, or a `file:line` citation whose line moved while the cited code still exists, is never a FAIL; list it under ## Notes. A doc statement that is wrong about what the code does (behaviour, a name, a path that no longer exists) is a FAIL, quoting it.'
+const DOC_DRIFT_LINE = 'Doc drift: a `verified` stamp behind the head, or a `file:line` citation whose line moved while the cited code still exists, is never a FAIL; list it under ## Notes. A doc statement that is wrong about what the code does (behaviour, a name, a path that no longer exists) is a note that quotes it, never a FAIL, except in a docs crew, where a shipped doc that is wrong is cause 1.'
 
 // the QC brief's Knowledge block, when one of its two rules can apply: the crew has code tasks or made product calls
 function knowledgeLines(crew) {
@@ -2745,7 +2756,7 @@ function knowledgeLines(crew) {
     `Feature map: ${FEATURE_MAP}`,
     `Product decisions file: ${productOwnerFile()}`,
     ...(calls.length ? ['Product calls this crew made:', ...calls] : []),
-    'If the diff adds or moves user-facing functionality, the feature map must be updated in this diff; otherwise FAIL, quoting the missing entry.',
+    'If the diff adds or moves user-facing functionality and the feature map does not cover it, name the missing entry under ## Notes; it is never a FAIL.',
     'The factory writes the product calls this crew made into the product decisions file when the run ends (`factory product-calls`), so a call missing from that file is never a finding or a note; check instead that the code does what each call above says.',
     `A crew's fragment of a shared doc (\`<doc without .md>.d/${crew.slug}.md\`, or \`${RULES_DIR}.d/<area>/${crew.slug}.md\` for a rule file) counts as an update of that doc: \`factory stitch\` folds it in when the run ends. An edit to the body of a shared doc that already existed, instead of a fragment, goes under ## Notes, never a FAIL.`,
     'Never FAIL for missing optional learning: a stack rule, a domain truth or a decision the code already makes obvious.',
@@ -2842,10 +2853,10 @@ function knowledgeLintLines(crew) {
   const fallback = l.baseFallback ? [BASE_FALLBACK_LINE] : []
   if (!all.length && !oldN && !warnN) return ['Knowledge lint (factory knowledge-lint): no failures and no warnings.', ...fallback, '']
   return [
-    'Knowledge lint (factory knowledge-lint): its failures are notes, not FAIL causes. List each one under ## Notes; a statement in a doc that is wrong about what the code does is a FAIL for that statement, not for the lint.',
+    'Knowledge lint (factory knowledge-lint): its failures are notes, not FAIL causes. List each one under ## Notes; a statement in a doc that is wrong about what the code does is a note that quotes it, not a FAIL (in a docs crew it is cause 1).',
     ...fallback,
     ...(fresh.length ? ["New failures (this crew's diff caused them; notes, quote each under ## Notes):", ...lintData(fresh)] : []),
-    ...(stamps.length ? ['Stale `verified` stamps (never FAIL for the stamp; read each doc against the diff, and FAIL only on a statement that is now wrong, quoting it):', ...lintData(stamps)] : []),
+    ...(stamps.length ? ['Stale `verified` stamps (never FAIL for the stamp; read each doc against the diff, and note a statement that is now wrong, quoting it):', ...lintData(stamps)] : []),
     ...(oldN ? ['Failures that predate this crew (list them in your report for the main session; never FAIL for them):', ...lintData(old, notListed(oldN, old.length))] : []),
     ...(warnN ? ['Warnings (list them in your report; never FAIL for them):', ...lintData(l.warnings, notListed(warnN, l.warnings.length))] : []),
     '',
@@ -2972,7 +2983,10 @@ const LONG_TERM_COST = "Long-term cost: when the change adds a cost the client c
 const ltcLinesOf = (text) => String(text ?? '').replace(/\r\n?/g, '\n').split('\n').filter((l) => { const m = /^\s*(?:(?:[-*+>]|\d+[.)])\s*)*[*_`]*LONG-TERM-COST[*_`]*\s*:[*_`]*\s*(.*?)[*_`\s]*$/.exec(l); return m !== null && !((b) => /^[*_`\s]*(?:-[*_`\s.]*$|(?:none|n\/a)[*_`]*(?:[*_`\s.]*$|[.;:,]|\s+(?:-|—)\s|\s+\())/i.test(b) || (/^[*_`\s]*none[*_`]*\s+beyond\s+(?:the\s+)?approved\s+scope[*_`]*(?:[*_`\s.]*$|[.;:,]|\s+(?:-|—)\s|\s+\()/i.test(b) && !/\|\s*(?:later|reversal)\s*:/i.test(b)))(m[1]) }).map((l) => l.trim())
 
 // an ADR that permits a known defect on a trust or money path does not make it pass
-const TRUST_PATH_LINE = 'A known defect on a trust or money path the diff touches (an auth, permission, approval, proof or audit check that fails open; a charge, budget, spend or payment amount that can be wrong) is a FAIL even when an ADR or the goal file permits it: quote the defect, and add a design QUESTION when the ADR is what allows it.'
+const TRUST_PATH_LINE = 'A known defect on a trust or money path the diff touches (an auth, permission, approval, proof or audit check that fails open; a charge, budget, spend or payment amount that can be wrong) is a FAIL even when an ADR or the goal file permits it: write it as cause 1 or 2 with "trust path" in its label, quote the defect, and add a design QUESTION when the ADR is what allows it.'
+
+// the QC brief's rule lines give data and say where to look; the verdict rule in agents/qc-engineer.md is the one rulebook
+const RULEBOOK_LINE = 'The verdict rule in your instructions decides what fails this crew, and the stage holds you to its finding form: a ## Findings line counts only when its bold label names cause 1 to 5 (or a cause 6 that holds) and it cites a `file` and symbol, a hunk or a contract Requirement. The lines below give data and say where to look; none adds a cause, and where one seems to, the verdict rule wins.'
 
 // the crew contract and the builder's self-check: QC rules against the same bar the builder was given, and reads the builder's own
 // answer to each cause first instead of finding the gap from scratch
@@ -2998,8 +3012,9 @@ function reQcLines(crew) {
     fence,
     String(p.text).trim(),
     fence,
+    ...(Array.isArray(p.held) && p.held.length ? ['The fix round got only these findings of that report; the rest were notes or follow-ups that the run lists for after the merge, and you do not rule on them again:', ...p.held.map((f) => String(f).split('\n')[0]), ''] : []),
     `Fix diff: git diff ${p.head}..HEAD, in the checkout.`,
-    'Rule in this order: 1. Each finding of the previous report, under ## Prior findings: CLOSED (quote the hunk of the fix diff that closes it) or OPEN; an OPEN bug or risk is a FAIL. 2. The fix diff itself: a defect it brings in is a finding. 3. Code the fix diff did not touch: raise a finding there only when it is a real defect (bug or risk) the earlier round missed, never a nit or a style point.',
+    'Rule in this order, and put the scope in each finding\'s label: 1. Each finding the fix round got, under ## Prior findings: CLOSED (quote the hunk of the fix diff that closes it) or OPEN; write each OPEN one of cause 1 to 5 again under ## Findings with "(prior)" in its label; an OPEN cause-6 finding goes under ## Notes, since cause 6 is closed from this round. 2. The fix diff itself: a defect it brings in is a finding labelled "(fix diff)". 3. Code the fix diff did not touch: a finding there, labelled "(untouched)", fails the crew only for cause 2 or 3 or a trust path. Any other defect the earlier round missed goes under ## Notes as a "- FOLLOW-UP:" line, never a finding: the run lists it for after the merge. A finding with no scope the stage reads, or with two, is sent back to you to restate.',
     '',
   ]
 }
@@ -3020,23 +3035,151 @@ function writtenRuleLine(crew) {
   return 'The first-round rule for a written rule: a finding that quotes, word for word, a numbered Principle of the architecture doc or an item of a persona Standards section may fail the crew: write it as a line under ## Findings that begins "- **Cause 6, written rule (<file>).**" and whose first double-quoted span is the rule text, a whole numbered item without its number or one or more whole sentences of one item. A finding that quotes no written rule is a note, never a failure.'
 }
 
-// a report's findings: each "- " line under ## Findings with its continuation lines (the whole text when the report has no such heading)
+// a report's findings under ## Findings (the whole text when the report has no such heading): each starts at a list item, "- ", "* " or
+// "1. " with one space and then text, outside a code fence, and keeps every line up to the next item. A quoted diff line ("-  old code",
+// "-x"), an indented line and a fenced line stay with the finding they belong to. A numbered or "* " item is rewritten as "- ".
 function reportFindings(text) {
   const body = /^## Findings\s*$/m.test(text) ? sectionOf(text, '## Findings') : String(text || '').replace(/\r/g, '').split('\n')
   const out = []
+  let fence = false
   for (const line of body) {
-    if (line.startsWith('- ')) out.push(line)
+    if (/^\s*(```|~~~)/.test(line)) {
+      fence = !fence
+      if (out.length) out[out.length - 1] += `\n${line}`
+      continue
+    }
+    if (!fence && /^(?:[-*]|\d{1,2}[.)]) (?=\S)/.test(line)) out.push(line.replace(/^(?:\*|\d{1,2}[.)]) /, '- '))
     else if (line.trim() !== '' && out.length) out[out.length - 1] += `\n${line}`
   }
   return out
 }
 
-// a FAIL whose findings are all cause 6: the label is the text up to its first "(", and a label that also names cause 1 to 5
-// ("Cause 6, written rule, and cause 1, ...") is a blocking finding. Returns the findings, or null for any other FAIL.
-function cause6OnlyFindings(text) {
+// a cause named by its name and no number ("**Security.**"): the five causes of agents/qc-engineer.md "The verdict rule"
+const CAUSE_NAMES = [[1, /\bbroken behaviou?r\b/i], [2, /\bsecurity\b/i], [3, /\bdata[- ]loss\b/i], [4, /\bmissed (?:goal|requirement)\b/i], [5, /\b(?:work )?outside the goal\b/i]]
+
+// the round-2 scope a label names, from the first parenthesis in it or just after it that names one. Untouched code is read first and
+// its wording taken out, since "not in the fix diff" holds "in the fix diff"; a parenthesis that then names a second scope as well
+// ("prior, untouched", "prior; not in the fix diff") is 'mixed': the stage cannot tell which the QC meant, so the finding is asked again.
+const UNTOUCHED_RE = /\b(?:untouched|not (?:in|touched by) the fix(?: diff)?|outside the fix diff)\b/g
+function roundScopeOf(text) {
+  for (const m of String(text).matchAll(/\(([^)]*)\)/g)) {
+    const c = m[1].toLowerCase()
+    const found = []
+    if (c.search(UNTOUCHED_RE) >= 0) found.push('untouched')
+    const rest = c.replace(UNTOUCHED_RE, ' ')
+    if (/\bfix[- ]diff\b|\b(?:new in|brought in by|introduced by) the fix\b/.test(rest)) found.push('fix diff')
+    if (/\bprior\b|\bstill open\b|^\s*open\s*$|\bopen from\b|\bcarried over\b/.test(rest)) found.push('prior')
+    if (found.length > 1) return 'mixed'
+    if (found.length) return found[0]
+  }
+  return null
+}
+
+// A finding's label: its bold text (`- **Cause 1, broken behaviour (fix diff).**`), or the text before its first colon
+// (`- Cause 1, broken behaviour: ...`). The causes it names before its first "(" ("cause 1", "causes 1 and 2", or a cause's name with no
+// number), its scope in a parenthesis in the label or just after it, and the rest of the finding.
+function findingLabel(f) {
+  const m = /^-\s+\*\*([\s\S]+?)\*\*/.exec(f) ?? /^-\s+([^:\n]*):/.exec(f)
+  const label = m ? m[1] : ''
+  const head = label.split('(')[0]
+  const causes = []
+  for (const x of head.matchAll(/\bcauses?\s+(\d(?:\s*(?:,|and|&|\/|or|\+)\s*\d)*)/gi)) for (const d of x[1].match(/\d/g)) causes.push(Number(d))
+  if (!causes.length) for (const [n, re] of CAUSE_NAMES) if (re.test(head)) causes.push(n)
+  const body = m ? f.slice(m.index + m[0].length) : f
+  return { label, causes, scope: roundScopeOf(`${label} ${body.split('\n')[0].slice(0, 80)}`), body }
+}
+
+// does a finding cite what it rules on, in its label or its text: a `file` or symbol in backticks, a repo path, a hunk, or a contract
+// Requirement
+const CITE_RE = /`[^`\n]+`|[\w.-]+\/[\w./-]+|\b[\w-]+\.(?:[cm]?[jt]sx?|json|md|ya?ml|py|go|rs|rb|java|kt|swift|cs|sql|sh|toml|css|html)\b|^\s*@@|\bRequirement\b/im
+const citesSomething = (f) => CITE_RE.test(String(f).replace(/^-\s+/, ''))
+
+// the "- FOLLOW-UP:" lines a QC wrote under ## Notes: defects in code the fix diff did not touch, kept for after the merge
+const followUpLinesOf = (text) => (/^## Notes\s*$/m.test(text) ? sectionOf(text, '## Notes') : []).filter((l) => /^-\s+FOLLOW-UP:/i.test(l)).map((l) => l.trimEnd())
+
+// the bundle's log (runner.js); a step test that loads this module alone may have none
+const logged = (msg) => { if (typeof log === 'function') log(msg) }
+
+// follow-ups ride on the crew result and are written to the crew's state (factory crew-follow-ups), so a resumed crew still reports the
+// ones an earlier run found (start --resume hands them back as entry.followUps). A write that fails is logged; the result still has them.
+async function addFollowUps(crew, lines) {
+  crew.followUps = crew.followUps || []
+  const fresh = []
+  for (const l of lines.map((x) => String(x).split('\n')[0].trimEnd()).filter(Boolean)) if (!crew.followUps.includes(l)) { crew.followUps.push(l); fresh.push(l) }
+  if (!fresh.length) return
+  try {
+    const r = await runFactory(crew, `crew-follow-ups --slug ${sh(crew.slug)} --add=${sh(JSON.stringify(fresh))}`, 'added')
+    if (!r || !r.parsed || r.parsed.added === undefined) logged(`crew-follow-ups not confirmed: crew ${crew.slug}: ${clip(r && r.out, 300)}`)
+  } catch (err) {
+    if (err instanceof Stop) throw err
+    logged(`crew-follow-ups failed: crew ${crew.slug}: ${err && err.message ? err.message : String(err)}`)
+  }
+}
+
+// The findings of a FAIL report, sorted by the verdict rule the stage enforces (agents/qc-engineer.md "The verdict rule"). A finding is
+// never dropped for its form: one the stage cannot read is a `miss`, and the QC is asked to restate it.
+//  - hold: a cause 1 to 5 label with a citation (from the second round with its scope: the prior findings, the fix diff, or untouched code
+//    for cause 2 or 3 or a trust path), or a cause 6 that holds.
+//  - miss: names no cause 1 to 6, cites nothing, or (after a fix round) names no scope the stage reads, or two.
+//  - dropped: well formed and not a failure: a cause 6 that does not hold, or (after a fix round) a cause 1, 4 or 5 in untouched code,
+//    which is a follow-up.
+// cause6Only says every finding was a cause 6 that does not hold (the written-rule case). null when the report has no ## Findings
+// heading: such a report keeps the old handling, its whole text going to the fix round.
+async function sortFindings(crew, text) {
+  if (!/^## Findings\s*$/m.test(String(text || ''))) return null
   const found = reportFindings(text)
-  const cause6Only = (f) => /^-\s+\*\*Cause 6, written rule\b/i.test(f) && !/\bcause\s+[1-5]\b/i.test(f.split('(')[0])
-  return found.length && found.every(cause6Only) ? found : null
+  const hold = []
+  const miss = []
+  const dropped = []
+  const afterFix = !!crew.lastQc
+  for (const f of found) {
+    const { label, causes, scope } = findingLabel(f)
+    const blocking = causes.filter((n) => n >= 1 && n <= 5)
+    if (!blocking.length) {
+      if (!causes.includes(6)) miss.push({ f, why: 'its label names no cause 1 to 5' })
+      else if (/^-\s+\*\*Cause 6, written rule\b/i.test(f) && (await cause6Holds(crew, [f]))) hold.push(f)
+      else dropped.push({ f, why: firstQcRound(crew) ? 'cause 6 does not hold' : 'cause 6 is closed from the second QC round', cause6: true })
+      continue
+    }
+    if (!citesSomething(f)) { miss.push({ f, why: 'it cites no file, symbol, hunk or contract Requirement' }); continue }
+    if (afterFix && scope === null) { miss.push({ f, why: 'its label names no scope: (prior), (fix diff) or (untouched)' }); continue }
+    if (afterFix && scope === 'mixed') { miss.push({ f, why: 'its label names more than one scope; name one: (prior), (fix diff) or (untouched)' }); continue }
+    if (afterFix && scope === 'untouched' && !blocking.some((n) => n === 2 || n === 3) && !/\btrust path\b/i.test(label)) {
+      dropped.push({ f, why: 'it is in code the fix diff did not touch and is not cause 2 or 3 or a trust path', followUp: true })
+      continue
+    }
+    hold.push(f)
+  }
+  return { hold, miss, dropped, cause6Only: found.length > 0 && !hold.length && !miss.length && dropped.every((d) => d.cause6) }
+}
+
+const oneLineOf = (f) => { const l = String(f).split('\n')[0]; return l.length > 240 ? `${l.slice(0, 237)}...` : l }
+
+// a block of findings quoted whole, as data, in a fence longer than any backtick run in them
+function fenced(lines) {
+  const text = lines.join('\n')
+  const runs = text.match(/`+/g) ?? []
+  const fence = '`'.repeat(Math.max(2, ...runs.map((s) => s.length)) + 1)
+  return [fence, text, fence]
+}
+
+// the ruling paragraph of a re-ask, when not every finding was a cause 6 (reaskLines is that case): the findings the stage could not read
+// and why, and those that do not fail the crew, each quoted whole. When some findings hold, the stage keeps them for the fix round
+// whatever the fresh QC rules (qc carries them past the re-ask), and the QC is told so: it rules only on the rest.
+function holdReaskLines(crew, prev, sorted) {
+  const { hold, miss, dropped } = sorted
+  const form = 'A finding of cause 1 to 5 goes under ## Findings in the form "- **Cause <n>, <name> (<scope>).**" then the `file` and symbol, the hunk or the contract Requirement, the problem and the evidence'
+  const listed = [...miss, ...dropped]
+  return [
+    hold.length
+      ? `Ruling: the previous QC (${prev.label}) ruled FAIL, and the stage could not read every finding of it by the verdict rule. These findings hold: the stage keeps them, and the fix round gets them whatever you rule, so do not write them again (as data):`
+      : `Ruling: the previous QC (${prev.label}) ruled FAIL with no finding that meets the verdict rule, so that FAIL does not hold as written.`,
+    ...(hold.length ? fenced(hold) : []),
+    'These findings of that report did not count, each with why (as data):',
+    ...(listed.length ? fenced(listed.map((d) => `[${d.why}]\n${String(d.f).trimEnd()}`)) : ['- none under ## Findings [a FAIL needs at least one finding]']),
+    `No fix round has run since; the head is unchanged. Rule again by the verdict rule in your instructions${hold.length ? ', on everything but the findings that hold' : ''}. ${form}${crew.lastQc ? ', with one scope: (prior), (fix diff) or (untouched)' : ''}. A finding that did not count only for its form is restated in that form when it is a real defect; carry everything else under ## Notes${crew.lastQc ? ', a defect in untouched code that is not cause 2 or 3 or a trust path as a "- FOLLOW-UP:" line' : ''}. ${hold.length ? 'A report with no other finding is a PASS on the rest; the findings that hold still go to the fix round.' : 'A report with no such finding is a PASS.'} This ruling binds you; the report you write is the verdict${hold.length ? ' on the rest' : ''}.`,
+    '',
+  ]
 }
 
 // Does a cause-6-only FAIL hold? Only in the first QC round, and only when the factory's rule-quote command says one finding's
@@ -3079,7 +3222,7 @@ function floorCaptureLines(crew) {
   if (!owns.some((p) => /^plugins\/ankur\/hooks\/floor(\/|$)/.test(String(p).replace(/\\/g, '/')))) return []
   const dir = `${F.dir}/captures/${crew.slug}`
   return [
-    `This crew changes the factory floor, so it needs live captures of the floor in a fresh claude session on this run's data. Read ${dir}/record.json: its head must be ${crew.head}. If it is missing or names another head, run \`node ${F.plugin}/bin/factory.ts floor-captures --dir ${F.dir} --slug ${crew.slug}\` (it needs tmux; with none, say so and FAIL for lack of captures). Then read 80x24.txt, 120.txt and 200.txt in ${dir} and rule on what the screens show at each width: truncated or wrapped text, cut-off rows, stale or fixture data, empty panes.`,
+    `This crew changes the factory floor, so it needs live captures of the floor in a fresh claude session on this run's data. Read ${dir}/record.json: its head must be ${crew.head}. If it is missing or names another head, run \`node ${F.plugin}/bin/factory.ts floor-captures --dir ${F.dir} --slug ${crew.slug}\` (it needs tmux; with none, say so and FAIL with a cause 4 finding, a missed goal, that cites \`record.json\`). Then read 80x24.txt, 120.txt and 200.txt in ${dir} and rule on what the screens show at each width: truncated or wrapped text, cut-off rows, stale or fixture data, empty panes, each a cause 1 finding that cites its capture file.`,
     'End your report with the heading "## Live captures read" and one line per file you read, in the form "- 80x24.txt", "- 120.txt", "- 200.txt". A PASS without all three lines is refused at merge.',
     '',
   ]
@@ -3115,12 +3258,14 @@ function qcPrompt(crew, ruling = null) {
     ...uxAnswerLines(crew),
     `Approved scope: ${scopeOf(e)}`,
     '',
+    RULEBOOK_LINE,
+    '',
     ...standardsLines(crew),
     ...knowledgeLines(crew),
     LONG_TERM_COST,
     'Check that new code reuses what exists or names its consumer: each new function, export, option or file needs existing code that already does the job or a caller in the diff or in existing code. If there is neither, it is a note, unless it breaks a written rule you quote.',
-    "Check that every hunk traces to the task: a hunk that only reformats, renames or reorders lines the task didn't change is a note, unless it breaks a written rule you quote; it is no note when the project's formatter or a hook produced it (compare `git diff <base>...<branch>` with `git diff -w`). Check each manifest addition against core rule 15. A bug fix that adds a null or empty guard, or a catch, without saying why the value occurs is a finding.",
-    "Check the goal file's Non-goals heading against the diff. Work that lands in a non-goal is a finding.",
+    "Check that every hunk traces to the task: a hunk that only reformats, renames or reorders lines the task didn't change is a note, unless it breaks a written rule you quote; it is no note when the project's formatter or a hook produced it (compare `git diff <base>...<branch>` with `git diff -w`). Check each manifest addition against core rule 15. A bug fix that adds a null or empty guard, or a catch, without saying why the value occurs is a note; it is a finding only when the guard hides a broken behaviour (cause 1).",
+    "Check the goal file's Non-goals heading against the diff. Work that lands in a non-goal and changes behaviour is a finding (cause 5); other work in a non-goal is a note.",
     TRUST_PATH_LINE,
     writtenRuleLine(crew),
     '',
@@ -3136,10 +3281,20 @@ function qcPrompt(crew, ruling = null) {
           '',
         ]
       : []),
-    'A commit with Ankur-Role: resolver that touches an acceptance-test file is a FAIL, the same as one with Ankur-Role: builder.',
+    'A commit with Ankur-Role: resolver that touches an acceptance-test file is a FAIL (cause 4), the same as one with Ankur-Role: builder: cite the commit and the file.',
     FOREGROUND,
     'State the head SHA and the patch id of the diff under ## Proof checked, as the lines "Head: <sha>" and "Patch: <patch id>".',
   ].join('\n')
+}
+
+// the stop for a second FAIL with no finding that holds: the program manager rules, with every finding of that report in the question
+function reaskStop(crew, j, sorted) {
+  const why = sorted.cause6Only && crew.reaskedCause6 !== false ? 'only on cause 6 (a written rule) that does not hold' : 'with no finding that meets the verdict rule (a cause 1 to 5 label that cites a file, symbol, hunk or contract Requirement, in scope for the round)'
+  const listed = [...sorted.miss, ...sorted.dropped]
+  return new Stop('QUESTION', [
+    `QC ${crew.reasked} and QC ${j.label} both failed this crew ${why}. Rule on it: pass the crew with those findings as notes, or send it back to be fixed.`,
+    ...(listed.length ? [`The findings of QC ${j.label}, each with why it did not count:`, ...listed.map((d) => `${oneLineOf(d.f)} [${d.why}]`)] : []),
+  ].join('\n'), 'qc')
 }
 
 async function runQc(crew, ruling = null) {
@@ -3160,6 +3315,9 @@ async function runQc(crew, ruling = null) {
 async function qc(crew) {
   for (;;) {
     crew.qcFirst = undefined
+    // each QC round may ask again once (the re-ask below)
+    crew.reasked = null
+    crew.reaskedCause6 = undefined
     // a gates call made just before (chain end, or the fix round below) still holds these steps
     if (!crew.gates) await gates(crew, { owns: true, tests: true, lint: true, admit: true })
     // a fix round can edit outside the crew owns: the scope check runs on the new head here, so the refusal comes before the next QC
@@ -3185,28 +3343,53 @@ async function qc(crew) {
       j = await runQc(crew)
       if (!j.verdict) throw new Stop('BLOCKED', `no verdict from two QCs:\n${j.text || 'no result'}`, 'qc')
     }
-    // a FAIL is never turned into a PASS here. A cause-6-only FAIL that does not hold is asked again once, by a fresh QC with a
-    // ruling paragraph and no fix round; the report that comes back is the verdict. The bound: one re-ask per crew (crew.reasked,
-    // the label of the QC that was asked again), since a second such FAIL is a QC that keeps ignoring its brief. The bound lives in memory
-    // only: a second such FAIL stops with a QUESTION for the program manager, so a resume after that stop is the program manager's own
-    // ruling, and a resumed crew may ask again once.
-    if (j.verdict === 'FAIL') {
-      const found = cause6OnlyFindings(j.text)
-      if (found && !(await cause6Holds(crew, found))) {
-        if (crew.reasked) throw new Stop('QUESTION', `QC ${crew.reasked} and QC ${j.label} both failed this crew only on cause 6 (a written rule) that does not hold. Rule on it: pass the crew with those findings as notes, or send it back to be fixed.`, 'qc')
-        crew.reasked = j.label
-        crew.qcFirst = false
-        let again = await runQc(crew, reaskLines(crew, j))
-        if (!again.verdict) {
-          again = await runQc(crew, reaskLines(crew, j))
-          if (!again.verdict) throw new Stop('BLOCKED', `no verdict from two QCs:\n${again.text || 'no result'}`, 'qc')
+    // a FAIL is never turned into a PASS here. A FAIL the stage cannot rule on whole is asked again once, by a fresh QC with a ruling
+    // paragraph and no fix round, and the report that comes back is the verdict: a FAIL with no finding that holds (sortFindings), and a FAIL
+    // with a finding the stage cannot read (a miss), even when others hold, since a finding is never dropped for its form. The bound: one
+    // re-ask per QC round (crew.reasked, the label of the QC that was asked again, cleared at the top of each round). After it, a FAIL with no
+    // finding that holds stops with a QUESTION for the program manager, and a miss that is left goes to the fix round with the findings
+    // that hold. The bound lives in memory only: a resume after that stop is the program manager's own ruling, and may ask again once.
+    let sorted = j.verdict === 'FAIL' ? await sortFindings(crew, j.text) : null
+    if (sorted && (!sorted.hold.length || sorted.miss.length) && !crew.reasked) {
+      crew.reasked = j.label
+      crew.reaskedCause6 = sorted.cause6Only
+      // a re-ask of a FAIL with no finding that holds is never the first round (cause 6 is closed); one for findings that hold keeps the round
+      if (!sorted.hold.length) crew.qcFirst = false
+      const first = j
+      const carried = sorted.hold
+      const ruling = sorted.cause6Only ? reaskLines(crew, j) : holdReaskLines(crew, j, sorted)
+      // the re-asked report's follow-ups are kept before the fresh QC runs: its untouched findings and its own "- FOLLOW-UP:" notes
+      await addFollowUps(crew, [...sorted.dropped.filter((d) => d.followUp).map((d) => d.f), ...followUpLinesOf(j.text)])
+      let again = await runQc(crew, ruling)
+      if (!again.verdict) {
+        again = await runQc(crew, ruling)
+        if (!again.verdict) throw new Stop('BLOCKED', `no verdict from two QCs:\n${again.text || 'no result'}`, 'qc')
+      }
+      j = again
+      sorted = j.verdict === 'FAIL' ? await sortFindings(crew, j.text) : null
+      // the findings that held in the first report are the stage's, not the fresh QC's to rule on again: they go to the fix round, in
+      // their own text, whatever the fresh report says, and the round stays a FAIL. Only a fresh finding whose whole text repeats a kept one
+      // (list marker, spacing and case aside) is the same finding: one that shares only its label or first line is a different finding and
+      // stays. A fresh FAIL with no ## Findings heading goes along whole, as a miss.
+      if (carried.length) {
+        const keyOf = (f) => String(f).replace(/^(?:[-*]|\d{1,2}[.)])\s+/, '').replace(/\s+/g, ' ').trim().toLowerCase()
+        const kept = new Set(carried.map(keyOf))
+        const fresh = (f) => !kept.has(keyOf(f))
+        const noHeading = j.verdict === 'FAIL' && !sorted ? [{ f: String(j.text).trim(), why: 'the report has no ## Findings heading' }] : []
+        sorted = {
+          hold: [...carried, ...(sorted ? sorted.hold.filter(fresh) : [])],
+          miss: [...(sorted ? sorted.miss.filter((d) => fresh(d.f)) : []), ...noHeading],
+          dropped: sorted ? sorted.dropped : [],
+          cause6Only: false,
         }
-        j = again
-        // the fresh report may itself fail on cause 6 only: a second such FAIL that does not hold asks the program manager
-        const second = j.verdict === 'FAIL' ? cause6OnlyFindings(j.text) : null
-        if (second && !(await cause6Holds(crew, second))) throw new Stop('QUESTION', `QC ${crew.reasked} and QC ${j.label} both failed this crew only on cause 6 (a written rule) that does not hold. Rule on it: pass the crew with those findings as notes, or send it back to be fixed.`, 'qc')
+        j = { ...j, verdict: 'FAIL', text: `${String(j.text).trim()}\n\nThe stage kept these findings of QC ${first.label}, which held, for the fix round:\n${carried.join('\n')}\n` }
       }
     }
+    // every follow-up of the report that rules this round is kept here, before any stop below can be thrown (the question, the rework
+    // allowance) and before the fix round: its "- FOLLOW-UP:" notes and its untouched findings that do not hold
+    await addFollowUps(crew, [...followUpLinesOf(j.text), ...(sorted ? sorted.dropped.filter((d) => d.followUp).map((d) => d.f) : [])])
+    // a FAIL with no finding that holds after the round's re-ask: the question lists its findings
+    if (sorted && !sorted.hold.length) throw reaskStop(crew, j, sorted)
     const notes = j.verdict === 'PASS' && /^## Notes\s*$/m.test(j.text) ? sectionOf(j.text, '## Notes').filter((l) => l.startsWith('- ')).map((l) => l.trimEnd()) : []
     crew.ltc = ltcLinesOf(j.text) // a QC FAIL's cost lines ride on the stopped result too (stopResult)
     // a PASS is a PASS: an `- UNSCOPED:` line under ## Findings is a note and starts no fix round
@@ -3219,13 +3402,15 @@ async function qc(crew) {
       await green(crew)
       continue
     }
-    if (j.verdict === 'PASS') return { slug: crew.slug, state: 'passed', head: crew.head, base: crew.e.base, qc: j.label, ...(notes.length ? { notes } : {}), ...(ltcLinesOf(j.text).length ? { longTermCosts: ltcLinesOf(j.text) } : {}), ...(crew.e.stressTest || crew.stressed ? { deferred: crew.deferred || [] } : {}), ...(uxOn(crew) ? { ux: uxResult(crew) } : {}), ...decisionsResult(crew), ...knowledgeResult(crew), ...lintResult(crew), ...stepEndsOf(crew) }
+    if (j.verdict === 'PASS') return { slug: crew.slug, state: 'passed', head: crew.head, base: crew.e.base, qc: j.label, ...(notes.length ? { notes } : {}), ...(ltcLinesOf(j.text).length ? { longTermCosts: ltcLinesOf(j.text) } : {}), ...(crew.followUps && crew.followUps.length ? { followUps: crew.followUps } : {}), ...(crew.e.stressTest || crew.stressed ? { deferred: crew.deferred || [] } : {}), ...(uxOn(crew) ? { ux: uxResult(crew) } : {}), ...decisionsResult(crew), ...knowledgeResult(crew), ...lintResult(crew), ...stepEndsOf(crew) }
     crew.fails++
     if (spendOf(crew) > F.reworkAllowance) throw allowanceStop(crew, 'qc', j.text)
     // a fix round gets the ## Findings section only (the whole text when the report has none), never the ## Notes
-    const findings = /^## Findings\s*$/m.test(j.text) ? sectionOf(j.text, '## Findings').join('\n') : j.text
+    // and of those, only the findings that hold (sortFindings); the rest are follow-ups for after the merge, never fixed in this crew
+    // a miss left after the round's re-ask goes with them: the stage could not read it, so it is not dropped
+    const findings = sorted ? [...sorted.hold, ...sorted.miss.map((d) => d.f)].join('\n') : /^## Findings\s*$/m.test(j.text) ? sectionOf(j.text, '## Findings').join('\n') : j.text
     const from = crew.head
-    crew.lastQc = { label: j.label, verdict: j.verdict, text: j.text, head: from, round: (crew.lastQc ? crew.lastQc.round : 0) + 1 }
+    crew.lastQc = { label: j.label, verdict: j.verdict, text: j.text, head: from, round: (crew.lastQc ? crew.lastQc.round : 0) + 1, ...(sorted ? { held: [...sorted.hold, ...sorted.miss.map((d) => d.f)] } : {}) }
     await fixFindings(crew, 'QC findings', 'The QC ruled FAIL, with these findings:', findings, `The QC ruled FAIL:\n${findings}`)
     // green runs in one call with the next QC's checks
     await gates(crew, { green: true, owns: true, tests: true, lint: true, admit: true })
