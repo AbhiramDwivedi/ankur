@@ -123,6 +123,8 @@ Use Ankur for a goal big enough to split into parts that can be built at the sam
 2. **Prompt tuning and more testing.** Tune the agents' prompts against real runs, and test the paths that haven't yet run live.
 3. **Run on other harnesses.** Run Ankur on agy, Codex and Cursor as well as Claude Code.
 4. **Run through the API.** Run Ankur against the API directly, without an interactive harness.
+5. **Support for multi-repository work.** Run one goal across more than one repository.
+6. **Support for multi-user work.** Let more than one person work on the same run.
 
 ## Read more
 
