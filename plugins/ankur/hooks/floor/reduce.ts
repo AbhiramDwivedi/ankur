@@ -52,6 +52,10 @@ export interface Crew {
   estAgents: number | null
   stuck: Stuck | null
   qc: Qc | null
+  // QC rounds by spawn order: a QC engineer's spawn starts a round when it is the crew's first, or when some other member's
+  // spawn (a builder, a tester, a resolver; never a runner) came after the last QC spawn. A re-ask or a no-verdict retry of
+  // QC on the same code spawns no one else between, so it stays in the round it re-asks.
+  qcRounds: number
 }
 export interface Stuck {
   kind: 'stalled' | 'idle-project-manager'
@@ -113,6 +117,9 @@ interface CrewAcc {
   latest: Stamped | null
   lastOf: Map<string, Stamped> // each agent's newest event line in this crew
   stall: StallAcc | null // the crew's newest stall event of a known kind
+  qcRounds: number
+  workSinceQc: boolean // a non-QC, non-runner member was spawned since the crew's last QC spawn (true before any QC)
+  spawned: Set<string> // members whose spawn line was read, so a repeated spawn line of one agent counts once
 }
 
 // A successor project manager of crew <slug> is <slug>-<n> with n an integer >= 2 (architecture.md); <slug>-1 is not one.
@@ -181,7 +188,7 @@ export function createReducer(): Reducer {
   function crewOf(slug: string): CrewAcc {
     let c = crews.get(slug)
     if (c === undefined) {
-      c = { slug, projectManager: null, members: new Map(), latest: null, lastOf: new Map(), stall: null }
+      c = { slug, projectManager: null, members: new Map(), latest: null, lastOf: new Map(), stall: null, qcRounds: 0, workSinceQc: true, spawned: new Set() }
       crews.set(slug, c)
     }
     return c
@@ -249,6 +256,13 @@ export function createReducer(): Reducer {
         m.state = 'spawned'
         m.detail = null
         text = `${who} ${stateWords.spawned(false)}`
+        if (!isProjectManager && !acc.spawned.has(agent)) {
+          acc.spawned.add(agent)
+          if (m.type === 'ankur:qc-engineer') {
+            if (acc.workSinceQc) acc.qcRounds++
+            acc.workSinceQc = false
+          } else if (m.type !== 'ankur:runner') acc.workSinceQc = true
+        }
       } else if (kind === 'stall') {
         ev = 'stall'
         const minutes = typeof obj.minutes === 'number' ? obj.minutes : 0
@@ -383,6 +397,7 @@ export function createReducer(): Reducer {
         estAgents: pc?.estAgents ?? null,
         stuck: stuckOf(acc, pc?.status ?? null, planned),
         qc: qcFor(slug),
+        qcRounds: acc?.qcRounds ?? 0,
       }
     })
     return {

@@ -17,6 +17,7 @@ import { dashboard } from './view/dashboard.tsx'
 import { garden } from './garden/view.tsx'
 import { setup } from './view/setup.tsx'
 import { setupOf } from './setup.ts'
+import { crewCounts } from './counts.ts'
 
 export { band }
 
@@ -136,15 +137,8 @@ export interface PaneData {
   cellPixels?: { width: number; height: number }
 }
 
-// A crew's agents, QC rounds, check runs and retries, counted once for every view that shows them. The loader counts a QC engineer named
-// `-2` or later as a retry; it is a QC round, so the QC rounds are the QC members, and that round is taken out of the retries.
-export function crewCounts(c: CrewView): { agents: number; qc: number; checks: number; retries: number; spawned: number } {
-  const n = c.counts
-  const qc = Math.max(c.members.filter(m => m.type === 'ankur:qc-engineer').length, n.qc)
-  const asRetry = Math.max(0, qc - n.qc)
-  const retries = Math.max(0, n.retry - asRetry)
-  return { agents: n.work + retries, qc, checks: n.runner, retries, spawned: n.work + n.retry + n.qc + n.runner }
-}
+// crewCounts lives in counts.ts, a plain file the checks can import; the views take it from here.
+export { crewCounts }
 
 // What a crew with no counts says in the counts' place: only a planned, merged or dropped crew says it. A running or stuck crew is at work,
 // so it says nothing there ("not started" would contradict its state and its latest event). Null when it says nothing.

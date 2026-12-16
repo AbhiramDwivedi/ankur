@@ -195,7 +195,8 @@ function countsOf(c: Crew): CrewView['counts'] {
     else if (m.type === 'ankur:qc-engineer') counts.qc++
     else counts.work++
   }
-  return counts
+  // the reducer's QC rounds, by spawn order; a crew built without them (an older caller) counts each QC engineer as before
+  return typeof c.qcRounds === 'number' ? { ...counts, rounds: c.qcRounds } : counts
 }
 
 export function crewView(c: Crew, qc: CrewView['qc'] = null, goals: Plan['goals'] = []): CrewView {

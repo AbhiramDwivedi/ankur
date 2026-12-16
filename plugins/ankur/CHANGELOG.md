@@ -2,6 +2,14 @@
 
 Newest first. The [README](README.md) covers what Ankur does and how to use it. The plugin was called truss before 0.36.0 and foundry before 0.12.0; entries below 0.36.0 use the old names. <!-- ankur-allow-truss --> Since 0.27.0, every entry uses the role names of the project manager rename: the project manager leads a crew, and the program manager (PM) is the main session.
 
+## 0.49.4 (2026-12-16)
+
+The floor counts a QC round only when the code changed, so a crew's QC rounds on the floor match the fix rounds it went through.
+
+- **The floor counts a re-asked QC in its round.** Before, the floor counted every QC engineer as a QC round, so a QC re-asked on the same code, or retried because it gave no verdict, showed as an extra round, and a crew with one fix round could read 3 or 4 rounds. Now a QC round starts only with the crew's first QC or after fix work (a builder, tester or resolver), and the re-asks show as retries.
+
+Update with `claude plugin marketplace update ankur`, then `claude plugin update ankur@ankur`, then restart Claude Code.
+
 ## 0.49.3 (2026-12-16)
 
 A crew whose project manager is restarted no longer gets a fresh QC rework allowance, so a crew stops for you after the rounds its plan allows.
