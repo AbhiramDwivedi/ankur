@@ -1,7 +1,7 @@
 import type { El } from '../view.tsx'
-import { countsOf, timeline } from '../view.tsx'
+import { countsOf, stageWords } from '../view.tsx'
 import type { FloorView } from '../types.ts'
-import { HOTKEY, TONE, WIDTH } from '../style.ts'
+import { TONE, WIDTH } from '../style.ts'
 import { TEXT, cutAtWord } from '../text.ts'
 import { setupOf, setupStage } from '../setup.ts'
 
@@ -20,15 +20,17 @@ function fitGoal(goal: string, room: number, whole: boolean): string | null {
 export const bandColumns = (props: { bodyColumns?: number }): number =>
   props.bodyColumns ?? WIDTH.BAND_FALLBACK_COLUMNS - WIDTH.BAND_MARK
 
-// One line: name, goal, stage timeline, counts, the Floor key. The goal takes what the rest leaves and is the only part cut.
+// One line: name, goal, where the run stands in words, counts, the Floor button. The button reads /floor, the command that opens
+// the floor from the prompt; it takes enter or a click once the band has the keys (ctrl+x tab), and has no letter of its own,
+// since a letter there read as a key that works from the prompt, and it does not. The goal takes what the rest leaves and is the only part cut.
 export function band(el: El, v: FloorView, onOpen: () => void, columns: number, floorKey: string) {
   const { Box, Text, Button } = el
-  // a run that is over draws one dim line and the Floor key: no timeline, no counts
+  // a run that is over draws one dim line and the /floor button: no stage words, no counts
   if (v.finishedAt !== null) {
     return (
       <Box flexDirection="row" gap={WIDTH.BAND_GAP}>
         <Text dimColor wrap="truncate-end">{TEXT.band.lastFinished(v.finishedAt.slice(0, 10))}</Text>
-        <Box flexShrink={0}><Button key={floorKey} plain hotkey={HOTKEY.band.floor} onPress={onOpen}>{TEXT.band.floor}</Button></Box>
+        <Box flexShrink={0}><Button key={floorKey} plain onPress={onOpen}>{TEXT.band.floor}</Button></Box>
       </Box>
     )
   }
@@ -37,13 +39,14 @@ export function band(el: El, v: FloorView, onOpen: () => void, columns: number, 
   // a run whose plan is not approved yet (no crews, or only planned ones) says what its setup is doing, and a question card
   // waiting on the client counts as a need
   const pre = setupOf(v)
+  const stage = stageWords(v.crews)
   const tail: { key: string; text: string; tone?: typeof TONE.attention; bold?: boolean }[] = [
     ...(n.total === 0 || pre !== null
       ? [{ key: 'planning', text: pre === null ? TEXT.band.planning : setupStage(pre) },
           ...(pre !== null && pre.agents.length > 0 ? [{ key: 'running', text: TEXT.setup.agents(pre.agents.length) }] : [])]
       : [
-          { key: 'timeline', text: timeline(v.crews) },
-          ...(allMerged ? [{ key: 'merged', text: TEXT.band.allMerged(n.total) }] : [{ key: 'running', text: `${n.running} ${TEXT.running}` }]),
+          ...(stage === null ? [] : [{ key: 'timeline', text: stage }]),
+          ...(allMerged ? [{ key: 'merged', text: TEXT.band.allMerged(n.total) }] : n.running > 0 ? [{ key: 'running', text: `${n.running} ${TEXT.running}` }] : []),
         ]),
     ...(n.stuck > 0 ? [{ key: 'stuck', text: `${n.stuck} ${TEXT.stuck}`, tone: TONE.attention, bold: true }] : []),
     ...(n.needs > 0 ? [{ key: 'need', text: `${n.needs} ${TEXT.needYou}`, tone: TONE.attention }] : []),
@@ -52,7 +55,7 @@ export function band(el: El, v: FloorView, onOpen: () => void, columns: number, 
     ...(v.own != null ? [{ key: 'own', text: TEXT.finished(v.own.finishedAt.slice(0, 10)) }] : []),
   ]
   const mark = v.own != null ? TEXT.band.live : null
-  const floorCells = cells(TEXT.band.floor) + WIDTH.KEY_PREFIX
+  const floorCells = cells(TEXT.band.floor)
   // Parts give way in a set order when the rest overruns the line: the goal, then the timeline, the name, the running count and the stuck count.
   // The need-you count and the Floor key stay, so the band never wraps.
   let shown = tail
@@ -74,7 +77,7 @@ export function band(el: El, v: FloorView, onOpen: () => void, columns: number, 
       {mark !== null && <Box flexShrink={0}><Text bold color={TONE.done}>{mark}</Text></Box>}
       {goal !== null && <Text dimColor wrap="truncate-end">{goal}</Text>}
       {shown.map(t => <Box key={t.key} flexShrink={0}><Text color={t.tone} bold={t.bold}>{t.text}</Text></Box>)}
-      <Box flexShrink={0}><Button key={floorKey} plain hotkey={HOTKEY.band.floor} onPress={onOpen}>{TEXT.band.floor}</Button></Box>
+      <Box flexShrink={0}><Button key={floorKey} plain onPress={onOpen}>{TEXT.band.floor}</Button></Box>
     </Box>
   )
 }

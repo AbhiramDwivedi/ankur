@@ -11,7 +11,7 @@ The command is `/floor`. The engine serves a registered command as `/<name>`, wi
 The floor starts only in sessions the engine marks interactive (a person at the prompt). A `claude -p` run or the Agent SDK shows no band and has no `/floor`. Steps 13 (remote control) and 14 (the desktop app) are where this gets checked on those surfaces.
 
 1. Open Claude Code in a repository whose `.git/ankur/` folder holds an ankur run, with the ankur plugin installed. Look above the prompt, before you type anything. In a repository with no run, look for an error.
-   You should see: a band above the prompt with the goal, the stage timeline (for example `S0 ✓ S1 ▲`), how many crews are running or stuck, how many need you, and a **Floor** button. In a repository with no run there is no band and no error.
+   You should see: a band above the prompt with the goal, which stage the run is on in words (for example `stage 1 of 4`, or `stage 0 of 2, not started`; stages are numbered from 0, as in the plan and the pane), how many crews are running or stuck, how many need you, and a `/floor` button. The button has no letter: from the prompt, type `/floor`; or press ctrl+x tab to give the band the keys, then enter. In a repository with no run there is no band and no error.
 
 2. Type `/floor` and press Enter.
    You should see: the transcript says `Factory floor opened: run <path>`, naming the newest run of this repository, and the pane opens on the dashboard (see [The dashboard](#the-dashboard)).
@@ -156,14 +156,25 @@ The widths and heights above come from captures of the c72 test fixture (17 crew
     You should see: a toast `<crew> bloomed: merged`, and the crew's bloom bursts into petals that fly out and fade over about six seconds. The sky is a little lighter than before; it reaches dawn when every crew has merged or been dropped, and the sun then rises behind the summit and the line under the stages reads `Every crew is in bloom`.
 
 31. Repeat step 28 in a terminal that shows no pictures: Terminal.app, Windows Terminal, or the default terminal on Omarchy.
-    You should see: for a moment the picture's alt text, then the same garden drawn in coloured half-block cells, coarser but with the same steps, plants and colours, and the same words under it.
+    You should see: for a moment the picture's alt text, then the same garden drawn in coloured half-block cells: flat bands of night sky with stars drawn as `·` and `+`, the hills, the steps, the grass line and the plants in solid colours, chunkier than the picture but with nothing grey speckled over the sky. On Windows Terminal it looks the same as on macOS and Linux: every colour the cells use is one of the 4,096 that a terminal cutting colours to 16 levels a channel still shows unchanged.
 
 32. Repeat step 28 inside tmux with `allow-passthrough` off.
     You should see: the half-block garden, and in the debug log a line naming tmux's `allow-passthrough` and `focus-events`.
 
-The hotkeys (`0 1 2 3 4 5 h c y d a g f j k`) work once the pane has focus: click it first.
+33. Open the pane (`/floor`), give it the keys (click it, or press ctrl+x tab), then press ctrl+x ← (or ctrl+x ↑) a few times, and ctrl+x → (or ctrl+x ↓) to shrink it back.
+    You should see: the docked pane widens a step at each press, taking columns from the transcript, and the garden and dashboard redraw to the new width; the inline pane (main screen) grows taller with ctrl+x ↑. Claude Code keeps your size over the size ankur asks for. These are Claude Code's own `pane:grow` and `pane:shrink` keys; you can rebind them in your Claude Code keybindings file (keybindings.json in your Claude config folder).
+
+The hotkeys (`0 1 2 3 4 5 h c y d a g f j k`) work once the pane has focus: click it first. The band's `/floor` button has no letter: type `/floor` at the prompt, or press ctrl+x tab to give the band the keys and then enter.
+
+### Making the floor bigger
+
+The pane's size is Claude Code's to give, so ankur asks for as much as it can and Claude Code decides:
+
+- **Wider, beside the chat.** With `"tui": "fullscreen"`, the pane docks to the right of the transcript, from 110 terminal columns. Give it the keys and press ctrl+x ← or ctrl+x ↑ to grow it, ctrl+x → or ctrl+x ↓ to shrink it.
+- **At the bottom, near full width.** Start Claude Code on the main screen (`CLAUDE_CODE_NO_FLICKER=0 claude`, or in PowerShell `$env:CLAUDE_CODE_NO_FLICKER = '0'` then `claude`). The pane then sits above the prompt at nearly the whole terminal width; ctrl+x ↑ makes it taller.
+- **The whole window.** No plugin pane can take the whole terminal: Claude Code always keeps the transcript and the prompt. For a full-window view of a run, use the web view in the repository's `ui/` folder, which opens the run in a browser tab.
 
 ## A run before its plan
 
-33. In a repository with no `.claude/ankur.json`, start `/ankur:run` with a goal. While it takes the client brief, leave a question card unanswered and look above the prompt, then type `/floor`. Answer the questions and watch again while the design engineer writes the architecture doc and while the plan is drafted.
+34. In a repository with no `.claude/ankur.json`, start `/ankur:run` with a goal. While it takes the client brief, leave a question card unanswered and look above the prompt, then type `/floor`. Answer the questions and watch again while the design engineer writes the architecture doc and while the plan is drafted.
     You should see: from the first question on, a band with the goal, `taking the client brief` and `2 questions for you` (the count of the card's questions), and on the Garden and Crews tabs `Setting up: taking the client brief, <time> in` and `Waiting on you: 2 questions asked at <hh:mm>`. While the architecture doc is written the stage reads `writing the architecture doc` with `1 agent working`, and the tabs name `design engineer (<model>)` with what it is doing and since when. While the plan is drafted it reads `drafting the plan` with `ankur plan: <what it does>`. Once the plan is written the band reads `plan ready for your approval` and the Crews tab shows the setup above the planned crews. No step shows `No ankur run`.

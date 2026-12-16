@@ -112,7 +112,6 @@ export const HOTKEY = {
   inbox: { approve: 'p', reject: 'r', own: 'w' },
   preview: { confirm: 'o', cancel: 'x' },
   design: { prev: 'b', next: 'n' },
-  band: { floor: 'f' },
   // the dashboard: a digit per section, and the key that returns to it from a drill-down tab
   dashboard: { home: '0', sections: { stages: '1', crews: '2', spend: '3', move: '4', decisions: '5' } },
 } as const

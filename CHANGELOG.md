@@ -2,6 +2,16 @@
 
 Newest first. The [README](README.md) covers what Ankur does and how to use it. The plugin was called truss before 0.36.0 and foundry before 0.12.0; entries below 0.36.0 use the old names. <!-- ankur-allow-truss --> Since 0.27.0, every entry uses the role names of the project manager rename: the project manager leads a crew, and the program manager (PM) is the main session.
 
+## 0.49.1 (2026-12-16)
+
+The factory floor's Garden view now draws cleanly on Windows Terminal and other terminals that show the floor as text, and the band above the prompt says where the run is in plain words.
+
+- **The Garden draws cleanly in terminals that show no pictures, Windows Terminal included.** Before, the half-block garden came out as coarse broken blocks, striped sky and grey specks, worst on Windows, where the terminal showed the colours cut to 4,096. Now the cells draw a scene made for their size: flat bands of sky with stars as `·` and `+`, solid hills, grass, plants and lanterns, with no soft glows and no lone specks. Every colour the cells use is one of those 4,096, so the garden looks the same on Windows Terminal, macOS and Linux. iTerm2, kitty and Ghostty still show the smooth picture.
+- **The band above the prompt says where the run is in words.** It reads `stage 0 of 2, not started` or `stage 1 of 4` in place of `S0–S1 ○`, numbering the stages as the pane, the Crews tab and the garden do, shows the running count only while a crew runs, and its button reads `/floor`, the command that opens the floor from the prompt. The button no longer draws `f:`, which looked like a key that works from the prompt; it takes enter once ctrl+x tab gives the band the keys, or a click.
+- **How to make the floor bigger is written down.** Give the pane the keys and press ctrl+x ← (or ↑) to grow it and ctrl+x → (or ↓) to shrink it; start Claude Code with `CLAUDE_CODE_NO_FLICKER=0` to have the pane at the bottom at nearly full width. A pane can't take the whole window, so the web view in `ui/` is the full-window option. See "Making the floor bigger" in `docs/floor-verify.md`.
+
+Update with `claude plugin marketplace update ankur`, then `claude plugin update ankur@ankur`, then restart Claude Code.
+
 ## 0.49.0 (2026-12-16)
 
 Ankur now works from a folder that holds several checked-out repos, not only from inside one repo, and one run can change several of those repos.

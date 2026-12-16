@@ -10,9 +10,12 @@ export class Canvas {
   readonly px: Uint8ClampedArray
   readonly w: number
   readonly h: number
-  constructor(w: number, h: number) {
+  // false leaves out soft light (glow, add): on a coarse grid it averages into muddy halos rather than a glow
+  readonly lights: boolean
+  constructor(w: number, h: number, lights = true) {
     this.w = w
     this.h = h
+    this.lights = lights
     this.px = new Uint8ClampedArray(w * h * 4)
     for (let i = 3; i < this.px.length; i += 4) this.px[i] = 255
   }
@@ -29,7 +32,7 @@ export class Canvas {
 
   // Adds light: brightens toward c, as a glow does.
   add(x: number, y: number, c: Rgb, a: number): void {
-    if (a <= 0 || x < 0 || y < 0 || x >= this.w || y >= this.h) return
+    if (!this.lights || a <= 0 || x < 0 || y < 0 || x >= this.w || y >= this.h) return
     const i = (y * this.w + x) * 4
     this.px[i] += c[0] * a
     this.px[i + 1] += c[1] * a
@@ -98,7 +101,7 @@ export class Canvas {
 
   // Soft light falling off from the centre: the glow of a bloom, a lantern, the dawn.
   glow(cx: number, cy: number, r: number, c: Rgb, a: number, sy = 1): void {
-    if (r <= 0 || a <= 0) return
+    if (!this.lights || r <= 0 || a <= 0) return
     for (let y = Math.max(0, Math.floor(cy - r * sy)); y <= Math.min(this.h - 1, cy + r * sy); y++) {
       for (let x = Math.max(0, Math.floor(cx - r)); x <= Math.min(this.w - 1, cx + r); x++) {
         const d = Math.hypot((x + 0.5 - cx) / r, (y + 0.5 - cy) / (r * sy))

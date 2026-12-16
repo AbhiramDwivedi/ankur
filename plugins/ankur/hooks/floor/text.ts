@@ -63,7 +63,7 @@ export const TEXT = {
     noAgent: 'No agent is working right now.',
     crewsLater: 'The crews show here once you approve the plan.',
   },
-  band: { name: 'ankur', noGoal: '(no goal)', floor: 'Floor', planning: 'planning', live: 'live run', allMerged: (n: number) => `all ${n} merged`, lastFinished: (date: string) => `last run finished ${date}` },
+  band: { name: 'ankur', noGoal: '(no goal)', floor: '/floor', notStarted: 'not started', stage: (n: number, of: number, waiting: boolean) => `stage ${n} of ${of}${waiting ? ', not started' : ''}`, planning: 'planning', live: 'live run', allMerged: (n: number) => `all ${n} merged`, lastFinished: (date: string) => `last run finished ${date}` },
   running: 'running',
   stuck: 'stuck',
   needYou: 'need you',

@@ -56,7 +56,7 @@ export function stagesOf(crews: CrewView[]): StageSum[] {
     }))
 }
 
-// The band's stage timeline, with runs of finished stages and runs of planned stages folded: "S0–S14 ✓  S15 ●  S16–S19 ○".
+// The stage timeline the glance view draws, with runs of finished stages and runs of planned stages folded: "S0–S14 ✓  S15 ●  S16–S19 ○".
 export function timeline(crews: CrewView[]): string {
   const items: { from: string; to: string; glyph: string }[] = []
   for (const s of stagesOf(crews)) {
@@ -66,6 +66,18 @@ export function timeline(crews: CrewView[]): string {
     else items.push({ from: name, to: name, glyph: s.glyph })
   }
   return items.map(i => `${i.from === i.to ? i.from : `${i.from}${GLYPH.range}${i.to}`} ${i.glyph}`).join(GAP)
+}
+
+// Where the run stands, in words for the band: the first stage not yet finished, by the same number the pane's header, the
+// Crews tab and the garden give it ("stage 1 of 4" for the plan's stage 1 of four), and ", not started" while none of its
+// crews has begun. Null once every stage is done (the band then says all merged), with no crews, or for crews with no stage.
+export function stageWords(crews: CrewView[]): string | null {
+  const list = stagesOf(crews)
+  const cur = list.find(s => s.glyph !== GLYPH.merged)
+  if (cur === undefined || cur.stage === null) return null
+  const waiting = cur.crews.every(c => c.status === 'planned' && c.stuck === null)
+  if (list.length === 1) return waiting ? TEXT.band.notStarted : null
+  return TEXT.band.stage(cur.stage, list.length, waiting)
 }
 
 export interface Counts { running: number; stuck: number; merged: number; total: number; needs: number }
