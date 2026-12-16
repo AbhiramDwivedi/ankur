@@ -2,6 +2,14 @@
 
 Newest first. The [README](README.md) covers what Ankur does and how to use it. The plugin was called truss before 0.36.0 and foundry before 0.12.0; entries below 0.36.0 use the old names. <!-- ankur-allow-truss --> Since 0.27.0, every entry uses the role names of the project manager rename: the project manager leads a crew, and the program manager (PM) is the main session.
 
+## 0.49.2 (2026-12-16)
+
+Crews now run on Windows, where a run folder is spelled `C:/...`; before, the first crew run stopped on the doubled path.
+
+- **Crews run on Windows with a `C:/` run folder.** Before, the stage script treated only a path that starts with `/` as absolute, so a run folder spelled `C:/...` or `C:\...` got the repo path joined onto it (`C:/r/C:/r/.git/ankur/...`) and the first crew run stopped. The QC rule-quote call had the same check, and the main-thread edit gate built the requirements path the same way, so a project manager's write to the requirements doc beside an absolute Windows architecture path was refused. One rule now decides what is absolute everywhere: `/x`, `C:/x`, `C:\x` and a `\\host\share` path.
+
+Update with `claude plugin marketplace update ankur`, then `claude plugin update ankur@ankur`, then restart Claude Code.
+
 ## 0.49.1 (2026-12-16)
 
 The factory floor's Garden view now draws cleanly on Windows Terminal and other terminals that show the floor as text, and the band above the prompt says where the run is in plain words.
