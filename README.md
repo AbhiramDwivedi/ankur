@@ -52,13 +52,19 @@ To cap spend, set the `budget` key in `.claude/ankur.json`: `runUsd`, `crewUsd`,
 
 ## Status: alpha
 
-Ankur is in alpha. The engine works: you can install the plugin and run goals from the Claude Code CLI with `/ankur:run`. The factory floor (the optional status view of a run inside Claude Code: a band above the prompt and the `/floor` pane) is a work in progress, so expect rough edges in how it looks and what it shows.
+Ankur is in alpha. The engine works: you can install the plugin and run goals from the Claude Code CLI with `/ankur:run`. The live run view (Option 3, the status line and `/floor` panel inside Claude Code) is a work in progress, so expect rough edges in how it looks and what it shows.
 
 ## Install
 
-There are two ways in. Option 1 is the plugin alone. Option 2 adds the Ankur UI, which runs on top of the plugin. Run each command on its own line, in any shell on macOS, Linux or Windows.
+The Ankur engine is the main thing. It is the plugin that plans, builds, checks and merges a run, and it is all you need. The other two options are extra ways to watch a run, and you can add either, both or neither:
 
-### Option 1: the engine alone
+1. **The engine (required).** The Ankur plugin, driven from Claude Code.
+2. **The Ankur UI (optional).** A local web page that shows the run in your browser.
+3. **The live run view (optional).** A status line and side panel inside Claude Code that show the run as it goes. It ships with the plugin, so there is nothing extra to install.
+
+Run each command on its own line, in any shell on macOS, Linux or Windows.
+
+### Option 1: the engine (required)
 
 The engine is the Ankur plugin, which you drive from Claude Code. Add the claude-ops marketplace first. Ankur depends on three claude-ops plugins, and `claude plugin install ankur@ankur` installs them with it. One of them is kit, which builds the project's team of agents, and `/ankur:init` runs kit's set-up for you.
 
@@ -70,7 +76,7 @@ claude plugin install ankur@ankur
 
 Without the claude-ops marketplace, Ankur fails to load. To fix it, add that marketplace, then reinstall Ankur.
 
-### Option 2: the Ankur UI on top of the engine
+### Option 2: the Ankur UI on top of the engine (optional)
 
 The Ankur UI is a local web page that runs on top of the engine. One Node process on your machine hosts a Claude Code session with the Ankur plugin loaded, and the page shows the run live: your conversation with the project manager, the crews at work, and what needs you. It listens on `127.0.0.1` only and asks for no API key of its own.
 
@@ -90,6 +96,16 @@ The server prints one line, `ankur-ui listening on http://127.0.0.1:<port>/?toke
 
 [ui/README.md](ui/README.md) has the flags and how to stop it.
 
+### Option 3: the live run view inside Claude Code (optional)
+
+The live run view shows where a run stands, how each crew is doing and what is waiting on you, right beside the chat. Inside the plugin it is called the factory floor, which is why its command is `/floor`. It comes with the plugin, so Option 1 is enough and there is nothing to install. You don't need it to run Ankur: the run works the same whether you look at it or not.
+
+- **The status line.** While a repo holds a run, one line above the prompt shows the goal, the stage timeline, how many crews are running or stuck, how many items need you, and an `f: Floor` button that opens the panel.
+- **The panel.** Type `/floor` to open the panel beside the chat. Its tabs are Crews, Your move, Decisions, ADRs and Design. Every tab and action is a button you can click or press by the key drawn beside it.
+- **Acting from Your move.** Approve or reject a plan, answer a question in your own words, or restart, re-plan or ask about a stuck crew. Each action first shows the exact line it will use. Confirm puts that line in your prompt box and sends nothing: you press Enter yourself.
+
+The live run view only reads the run. It never writes to the run folder or the inbox. It starts only in a session with a person at the prompt, so a `claude -p` run shows no status line. What tests cannot check, such as the desktop app, remote control, macOS and Windows, is in the hand checklist [plugins/ankur/docs/floor-verify.md](plugins/ankur/docs/floor-verify.md).
+
 ## Update
 
 To move an existing install to a new version, update the marketplace, then the plugin. Installing again does not do this: it reports that Ankur is already installed and leaves the old version in place.
@@ -101,16 +117,6 @@ claude plugin update ankur@ankur
 
 Then restart Claude Code. The new version loads on the restart.
 
-## The factory floor: watch your crews at work
-
-"Floor" is short for factory floor, the part of a factory where you walk the lines and see what each one is doing. In Ankur it is an optional status view inside Claude Code: it shows where the run stands, how each crew is doing and what is waiting on you. You don't need it to run Ankur. The run works the same whether you look at it or not, and a `claude -p` run never shows it. It ships inside the plugin, so Option 1 is enough and there is nothing extra to install.
-
-- **The band.** While a repo holds a run, one line above the prompt shows the goal, the stage timeline, how many crews are running or stuck, how many items need you, and an `f: Floor` button.
-- **The pane.** Type `/floor` to open it beside the chat. Its tabs are Crews, Your move, Decisions, ADRs and Design. Every tab and action is a button you can click or press by the key drawn beside it.
-- **Acting from Your move.** Approve or reject a plan, answer a question in your own words, or restart, re-plan or ask about a stuck crew. Each action first shows the exact line it will use. Confirm puts that line in your prompt box and sends nothing: you press Enter yourself.
-
-The floor only reads the run. It never writes to the run folder or the inbox. It starts only in a session with a person at the prompt, so a `claude -p` run shows no band. What tests cannot check, such as the desktop app, remote control, macOS and Windows, is in the hand checklist [plugins/ankur/docs/floor-verify.md](plugins/ankur/docs/floor-verify.md).
-
 ## When not to use Ankur
 
 Ankur is the wrong tool for a small change. A one-file edit, a typo, a rename or a quick fix is faster and cheaper in a plain Claude Code session: Ankur would plan it, start a crew and run a QC check for a change you can read in a minute. It also does not fit work with no tests to run, because the crews prove their work with tests.
@@ -119,7 +125,7 @@ Use Ankur for a goal big enough to split into parts that can be built at the sam
 
 ## Future enhancements
 
-1. **Make it look good in Claude Code.** Polish the factory floor's band and pane so a run reads well beside the chat.
+1. **Make it look good in Claude Code.** Polish the live run view's status line and panel so a run reads well beside the chat.
 2. **Prompt tuning and more testing.** Tune the agents' prompts against real runs, and test the paths that haven't yet run live.
 3. **Run on other harnesses.** Run Ankur on agy, Codex and Cursor as well as Claude Code.
 4. **Run through the API.** Run Ankur against the API directly, without an interactive harness.
