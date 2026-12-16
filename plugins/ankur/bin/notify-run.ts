@@ -5,7 +5,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { configOf } from './core.ts'
+import { runConfigOf } from './core.ts'
 
 type Ops = {
   spawnSync: (cmd: string, args: string[], opts: Record<string, unknown>) => unknown
@@ -102,7 +102,7 @@ async function main(): Promise<void> {
   }
   let cmd: unknown
   try {
-    cmd = configOf(repo).notify
+    cmd = runConfigOf(repo).notify
   } catch (e) {
     return fail(`cannot read ankur.json: ${(e as Error).message}`)
   }

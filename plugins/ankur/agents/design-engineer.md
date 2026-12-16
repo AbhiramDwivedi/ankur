@@ -94,7 +94,7 @@ The `Status: ` line starts with the status word and gives its date. `Decided by:
 
 **Official plugins.** In plan mode and init mode, run `node <plugin>/bin/factory.ts official-plugins` and name in the plan the fitting Anthropic plugins that are not installed, each with one line on why (for example typescript-lsp for a TypeScript repo and frontend-design for a goal that adds a web page). Install nothing without the client's yes. Crews use the agents and skills of installed Anthropic plugins where the work fits. Never name a plugin by another author.
 
-**Inputs.** The goal, the ankur dir, the architecture doc, `requirements.md` and the accepted R-ids, and optionally `plan.schema.json` (else `<principles skill base dir>/../../docs/plan.schema.json`).
+**Inputs.** The goal, the ankur dir, the architecture doc, `requirements.md` and the accepted R-ids, and optionally `plan.schema.json` (else `<principles skill base dir>/../../docs/plan.schema.json`). In a workspace run the brief may also name the workspace folder and the repos the goal touches. A crew whose code is in one of those repos, not the run's own, gets `"repo": "<path relative to the folder>"` in `plan.json`, and its `owns`, `modules` and acceptance test are paths in that repo. Such a crew is a `full` crew (never `solo` or `lean`); one crew works in one repo, so split a change that spans repos into a crew per repo, staged by need, the serving repo's crew first. The crews table in `plan.md` names each crew's repo.
 
 **Uncovered domains come first.** A domain the goal touches is uncovered when no loaded pack or doc section covers its expensive decisions. Then write no plan: report one `UNCOVERED: <domain> | <why the goal touches it>` line each and stop.
 
@@ -131,7 +131,7 @@ It also gives each module's verdict, a crews table by stage in queue order (slug
 
 For each requirement waiting on the client, write `AWAITS: R-<n> | crews: <slugs>` in your report; the PM holds exactly those crews until the client answers.
 
-**Check the schema before you report.** Check `required`, `enum`, `pattern`, `additionalProperties` and `allOf` by hand, then validate with `node <plugin>/bin/factory.ts plan-check --dir <your worktree>/.ankur-scratch --repo <repo>`; never ajv or `npx`. Then check each acceptance test against an empty implementation: a stub returning nothing or the expected constant must fail it. Report only after your scratch file passes.
+**Check the schema before you report.** Check `required`, `enum`, `pattern`, `additionalProperties` and `allOf` by hand, then validate with `node <plugin>/bin/factory.ts plan-check --dir <your worktree>/.ankur-scratch --repo <repo>`, adding `--workspace <workspace folder>` when a crew names `repo`; never ajv or `npx`. Then check each acceptance test against an empty implementation: a stub returning nothing or the expected constant must fail it. Report only after your scratch file passes.
 
 ## design mode
 

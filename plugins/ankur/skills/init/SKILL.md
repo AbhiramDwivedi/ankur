@@ -12,6 +12,7 @@ The person who ran `/ankur:init`, or who started the run that called this skill,
 ## 1. Check for the architecture doc
 
 1. Find the repo root: `git rev-parse --show-toplevel`, run in the session's working directory. Call it `<repo>`.
+   In a workspace (the session's folder is not a git repo, and the `[ankur] workspace:` note names the repos under it), `<repo>` is the repo the session picked: `node <plugin>/bin/factory.ts workspace --show --dir <ankur dir>` prints it. With no pick, ask the client which repo to set up and pick it with `workspace --pick <repo> --dir <ankur dir> --workspace <folder>` (the run skill's "Running from a workspace"); run every git command as `git -C <repo>`.
 2. Move old names (step 1a), then read `<repo>/.claude/ankur.json`.
 3. The doc is **present** when that file exists and the `architecture` key it holds names a file that exists, read as a path relative to `<repo>`.
 4. The doc is **missing** when there is no `<repo>/.claude/ankur.json`, or the file it names doesn't exist.

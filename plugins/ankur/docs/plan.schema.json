@@ -210,6 +210,11 @@
           "maxLength": 100,
           "pattern": "^(?!.*-[0-9]+$)[a-z0-9]+(?:-[a-z0-9]+)*$"
         },
+        "repo": {
+          "description": "Optional (adr/0080-crews-in-several-repos-of-a-workspace.md). The git repo the crew works in, as a path relative to the run's workspace folder (the folder the session picked its repo in). The crew's worktree, branch, target, config and merge are in that repo; the run dir, plan and shared files stay with the run's own repo. Absent: the run's own repo. A crew in another repo runs only as a Workflow crew, so its process is full; plan-check refuses a path outside the workspace or one that is not a repo's main checkout.",
+          "type": "string",
+          "minLength": 1
+        },
         "goal": {
           "description": "Version 3 only, optional. The id of the plan goal the crew serves. Absent or \"run\" means the run's first goal; \"run\" needs no goals entry. The schema can't check that another value names a goals entry; the hooks refuse the crew when it doesn't.",
           "type": "string",

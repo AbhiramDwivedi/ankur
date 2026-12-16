@@ -106,6 +106,10 @@ The live run view shows where a run stands, how each crew is doing and what is w
 
 The live run view only reads the run. It never writes to the run folder or the inbox. It starts only in a session with a person at the prompt, so a `claude -p` run shows no status line. What tests cannot check, such as the desktop app, remote control, macOS and Windows, is in the hand checklist [plugins/ankur/docs/floor-verify.md](plugins/ankur/docs/floor-verify.md).
 
+## A folder of several repos
+
+You can start Claude Code in a folder that is not a git repo but holds several checked-out repos, and other files too. Ankur tells the session which repos are under it. Before a run, the program manager picks the repo the goal belongs to, or asks you when the goal doesn't make that clear, and the run then goes as it does inside that repo. A goal that changes several of those repos is still one run: each crew works and merges in its own repo, and the plan, inbox and budget stay in one place. Ankur writes nothing into the folder itself.
+
 ## Update
 
 To move an existing install to a new version, update the marketplace, then the plugin. Installing again does not do this: it reports that Ankur is already installed and leaves the old version in place.
@@ -129,8 +133,7 @@ Use Ankur for a goal big enough to split into parts that can be built at the sam
 2. **Prompt tuning and more testing.** Tune the agents' prompts against real runs, and test the paths that haven't yet run live.
 3. **Run on other harnesses.** Run Ankur on agy, Codex and Cursor as well as Claude Code.
 4. **Run through the API.** Run Ankur against the API directly, without an interactive harness.
-5. **Support for multi-repository work.** Run one goal across more than one repository.
-6. **Support for multi-user work.** Let more than one person work on the same run.
+5. **Support for multi-user work.** Let more than one person work on the same run.
 
 ## Read more
 

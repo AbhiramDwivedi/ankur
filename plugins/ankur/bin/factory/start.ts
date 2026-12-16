@@ -24,6 +24,7 @@ import { archPath, baseOf, crewBranch as crewBranchOf, crewWorktree, gitOrFail, 
 import { loadPlan, patchPlan } from './plan-file.ts'
 import { docKeysOf, knowledgeArgsOf, settingsOf } from './settings.ts'
 import { appendDecision, appendEvent } from './log.ts'
+import { resolveCrewRepo } from './crew-repo.ts'
 import { modelsOf, roleDefaults, rolesWithTypes, scriptPathAuto } from './roles.ts'
 import { loadWarned, memberWarnings, roleWarnings, saveWarned, stressWarnings, useSessionStart } from './warnings.ts'
 
@@ -122,6 +123,22 @@ function reclaimOrphans(dir: string, repo: string, plan: Obj, merge: string, noW
 }
 
 export type StartCtx = { dir: string; repo: string; roles: Obj; settings: { merge: string; target: string; source: string }; plan: Obj; scriptPath: string; arch: string; adrs: string[]; models: Record<string, string> }
+// The start context of one crew: the run's own for a crew with no `repo`, else one whose repo, target, architecture doc
+// and ADRs are the crew repo's. The run dir, plan, roles and script stay the run's. An error when the crew's `repo` does not resolve.
+export function crewStartCtx(c: StartCtx, crew: Obj): { ctx: StartCtx; cross: boolean } | { error: string } {
+  const r = resolveCrewRepo(c.dir, c.repo, crew.repo)
+  if ('error' in r) return r
+  if (!r.cross) return { ctx: c, cross: false }
+  const repo = r.repo
+  excludeScratch(repo)
+  const arch = archPath(repo, configOf(repo).architecture)
+  const adrDir = `${path.posix.dirname(arch)}/adr`
+  const adrs = existsSync(adrDir) ? readdirSync(adrDir).filter((n) => n.endsWith('.md')).sort().map((n) => `${adrDir}/${n}`) : []
+  return { ctx: { ...c, repo, settings: settingsOf(repo, c.dir), arch, adrs }, cross: true }
+}
+// Why a crew in another repo cannot start on the path it would take: it runs only as a Workflow crew, because the project manager
+// path and a direct crew start their agents' worktrees from the session's own checkout.
+const CROSS_PATH = 'it works in another repo of the workspace, which only a Workflow crew can do: give it process full (not solo or lean) and ## Engine workflow, and run start without --no-workflow'
 const NEED_TRANSCRIPT = 'start needs --transcript T (a Workflow run dir; the runs root is its parent) to read the runs of this session'
 
 // A ## UX section that says UX is off: starts with none, no, off, or "ux: false" (also "ux: no" / "ux: off").
@@ -167,7 +184,7 @@ function labelsOfRuns(runs: WfRun[], slug: string): Record<string, number> {
   }
   return out
 }
-function crewEntry(c: StartCtx, crew: Obj, wt: string, extra: { resume: string | null; tasks?: unknown[]; done?: string[]; answers?: unknown[]; prior?: { at: string; branch: string }[]; runLabels?: Record<string, number> }): Obj {
+function crewEntry(c: StartCtx, crew: Obj, wt: string, extra: { resume: string | null; tasks?: unknown[]; done?: string[]; answers?: unknown[]; prior?: { at: string; branch: string }[]; runLabels?: Record<string, number>; cross?: boolean }): Obj {
   const slug = String(crew.slug)
   const goalFile = `${c.dir}/goals/${slug}.md`
   const sections = goalSections(existsSync(goalFile) ? readFileSync(goalFile, 'utf8') : '')
@@ -203,6 +220,8 @@ function crewEntry(c: StartCtx, crew: Obj, wt: string, extra: { resume: string |
     ux, livePage, direction: directionOf(c.dir, slug), members,
     // the crew contract (the goal file's ## Contract section, '' when it has none): the builder brief quotes it and ends on a self-check against it
     contract: (sections.Contract ?? '').trim(),
+    // a crew in another repo of the workspace: its repo and target, so stage.js gives its members checkouts there
+    ...(extra.cross === true ? { repo: c.repo, target: c.settings.target } : {}),
   }
 }
 // The refusal reason for a goal file whose `## Acceptance test` section is malformed (not exactly one fenced code block), else
@@ -253,13 +272,27 @@ function staticConfigured(repo: string): boolean {
   const v = configOf(repo).staticChecks
   return v !== undefined && !(Array.isArray(v) && v.length === 0)
 }
+// The stage args that come from the repo a crew works in: the run's own repo, or a crew repo of the workspace.
+function repoArgsOf(repo: string, dir: string, target: string, personas: Obj): Obj {
+  return { repo, target, uxAllowance: intOr(configOf(repo).uxAllowance, 1, 0), personas: withoutDraftFiles(personas), ...docKeysOf(repo), ...knowledgeArgsOf(repo, true), staticChecks: staticConfigured(repo) }
+}
+// The stage args of crew entry `e` alone: a crew in another repo takes that repo's args (repoArgsOf), so its Workflow runs there.
+function crewOnlyArgs(ankur: Obj, e: Obj): Obj {
+  if (typeof e.repo !== 'string' || e.repo === ankur.repo) return { ...ankur, crews: [e] }
+  // stage.js resolves a relative dir against args.ankur.repo, which here is the crew repo, so the run dir goes in absolute
+  const dir = path.isAbsolute(String(ankur.dir)) ? ankur.dir : flat(path.resolve(String(ankur.repo), String(ankur.dir)))
+  return { ...ankur, dir, ...repoArgsOf(e.repo, ankur.dir, String(e.target), buildPersonas(e.repo, ankur.dir).personas), crews: [e] }
+}
+const isCross = (e: unknown): boolean => isObj(e) && typeof e.repo === 'string' && e.repo !== ''
 function stageOut(c: StartCtx, entries: Obj[], projectManagers: Obj[], refused: Obj[], stale: Obj[], unfinished: Obj[], held: Obj[] = [], direct: Obj[] = []): Obj {
   const w = loadWarned(c.dir)
   const found = buildPersonas(c.repo, c.dir)
   const warnings = [...stressWarnings(c, [...entries, ...projectManagers].map((e) => String(e.slug)), w), ...roleWarnings(c, entries, w, found.personas), ...memberWarnings(c, entries), ...found.warnings, ...draftQuestions(c, found.personas, entries)]
   saveWarned(c.dir, w)
+  const ankur: Obj = { kind: 'stage', platform: process.platform, dir: c.dir, ...repoArgsOf(c.repo, c.dir, c.settings.target, found.personas), plugin: PLUGIN, reworkAllowance: intOr(c.plan.reworkAllowance, 1, 0), roles: c.roles, scriptPath: c.scriptPath, crews: entries, ...(typeof c.plan.approvedAt === 'string' ? { approvedAt: c.plan.approvedAt } : {}) }
+  // one crew, in another repo: the whole output is that crew's, so the args are its repo's however the PM passes them
   return {
-    ankur: { kind: 'stage', platform: process.platform, dir: c.dir, repo: c.repo, plugin: PLUGIN, target: c.settings.target, reworkAllowance: intOr(c.plan.reworkAllowance, 1, 0), uxAllowance: intOr(configOf(c.repo).uxAllowance, 1, 0), roles: c.roles, personas: withoutDraftFiles(found.personas), ...docKeysOf(c.repo), ...knowledgeArgsOf(c.repo, true), staticChecks: staticConfigured(c.repo), scriptPath: c.scriptPath, crews: entries, ...(typeof c.plan.approvedAt === 'string' ? { approvedAt: c.plan.approvedAt } : {}) },
+    ankur: entries.length === 1 && isCross(entries[0]) ? crewOnlyArgs(ankur, entries[0] as Obj) : ankur,
     held, projectManagers, ...(direct.length > 0 ? { direct } : {}), refused, stale, unfinished, warnings,
   }
 }
@@ -473,7 +506,12 @@ function unapprovedGoals(plan: Obj): Set<string> {
 
 const isDirect = (crew: Obj): boolean => crew.process === 'solo' || crew.process === 'lean'
 
-function cmdStartResume(f: Flags, c: StartCtx, slug: string, kind: string): Obj {
+function cmdStartResume(f: Flags, home: StartCtx, slug: string, kind: string): Obj {
+  // a crew in another repo resumes in that repo; every git step below runs there
+  const found = home.plan.crews.find((x: unknown) => isObj(x) && x.slug === slug)
+  const where = found === undefined ? { ctx: home, cross: false } : crewStartCtx(home, found)
+  if ('error' in where) throw refuse({ slug, why: where.error })
+  const c = where.ctx
   if (kind === 'lint') throw usage('--resume lint is retired: the knowledge lint no longer blocks a merge, so run `finish` (or `land`) instead')
   if (!['answers', 'merge-ready', 'stale'].includes(kind)) throw usage(`--resume needs answers, merge-ready or stale, got ${kind}`)
   // A solo or lean crew runs direct and merges with land, so it is never resumed (before any flag check)
@@ -573,7 +611,7 @@ function cmdStartResume(f: Flags, c: StartCtx, slug: string, kind: string): Obj 
     const prior = rebuild ? priorBranches(runs.slice(plan.from), slug, wt, c.settings.target, done) : []
     // a new ruling at ux-review records the UX spend it was given at, before the entry reads it (uxRulingSpendOf)
     if (kind === 'answers' && (answers.slice(0, fresh) as Answer[]).some((a) => a.at === 'ux-review')) saveUxRuling(c.dir, slug)
-    const entry = crewEntry(c, crew, wt, { resume: kind, tasks, done, answers, prior, runLabels: labelsOfRuns(runs, slug) })
+    const entry = crewEntry(c, crew, wt, { resume: kind, tasks, done, answers, prior, runLabels: labelsOfRuns(runs, slug), cross: where.cross })
     // review 2: what the crew's members reported before the restart (crew-learned) goes back in, so the knowledge step and QC still see
     // it; a result read earlier no longer holds for a crew that runs again
     entry.learned = learnedOf(c.dir, slug)
@@ -798,6 +836,16 @@ export function cmdStart(f: Flags): Obj {
     const slug = String(crew.slug)
     const goalFile = `${dir}/goals/${slug}.md`
     const sections = goalSections(existsSync(goalFile) ? readFileSync(goalFile, 'utf8') : '')
+    // the repo the crew works in: a `repo` that does not resolve, or a crew in another repo off the Workflow path, stays planned
+    const where = crewStartCtx(ctx, crew)
+    if ('error' in where) {
+      refused.push({ slug, reason: where.error })
+      continue
+    }
+    if (where.cross && ((isDirect(crew) && settings.merge !== 'single') || engineOf(sections, settings.merge, noWorkflow).engine !== 'workflow')) {
+      refused.push({ slug, reason: CROSS_PATH })
+      continue
+    }
     // A planned solo or lean crew runs direct; same planVerdict, no engine split, no ## Members check
     // Under merge single `land` refuses, so a solo or lean crew takes the project manager path like a full crew
     if (isDirect(crew) && settings.merge !== 'single') {
@@ -843,15 +891,16 @@ export function cmdStart(f: Flags): Obj {
       refused.push({ slug, reason: atDeny })
       continue
     }
-    const wt = claimedWorktree(dir, repo, slug, settings.target)
+    const cc = where.ctx
+    const wt = claimedWorktree(dir, cc.repo, slug, cc.settings.target)
     if (wt === undefined) continue // another start process claimed this crew first
     crew.status = 'running'
     appendEvent(dir, { event: 'spawn', crew: slug, agent: slug, agentId: null, type: 'workflow-crew', ...roleDefaults(roles, 'planner'), by: 'factory' })
-    appendDecision(dir, `started workflow crew ${slug} in stage ${crew.stage}${goalOf(crew) === RUN_GOAL ? '' : ` of goal ${goalOf(crew)}`} | worktree ${path.basename(wt)} from ${settings.target}; the cap leaves ${slots - 1} slot(s)`)
+    appendDecision(dir, `started workflow crew ${slug} in stage ${crew.stage}${goalOf(crew) === RUN_GOAL ? '' : ` of goal ${goalOf(crew)}`} | worktree ${path.basename(wt)} from ${cc.settings.target}${where.cross ? ` in ${cc.repo}` : ''}; the cap leaves ${slots - 1} slot(s)`)
     slots--
     // a fresh start of the crew keeps nothing an older run of the same slug judged
     clearJudged(ctx.dir, String(crew.slug))
-    entries.push(crewEntry(ctx, crew, wt, { resume: null }))
+    entries.push(crewEntry(cc, crew, wt, { resume: null, cross: where.cross }))
   }
   // Running workflow crews that were already running before this call. --transcript T names the runs root (its parent); without it nothing can be read.
   const transcript = str(f, 'transcript')
@@ -910,7 +959,8 @@ export function checkArgsFile(f: Flags): void {
 // that crew), so the PM launches one Workflow per crew and finishes each as it returns. Returns the entries in plan order.
 function perCrewWorkflows(f: Flags, out: Obj): Obj[] {
   const ankur = out.ankur
-  if (str(f, 'slug') !== undefined || ankur?.kind !== 'stage' || !Array.isArray(ankur.crews) || ankur.crews.length === 0) return []
+  if (ankur?.kind !== 'stage' || !Array.isArray(ankur.crews) || ankur.crews.length === 0) return []
+  if (str(f, 'slug') !== undefined) return []
   return (ankur.crews as Obj[]).map((e) => crewArgsFile(out, e))
 }
 
@@ -920,7 +970,7 @@ function crewArgsFile(out: Obj, e: Obj): Obj {
   const file = `${ankur.dir}/crews/${e.slug}/stage-args.json`
   try {
     mkdirSync(path.dirname(file), { recursive: true })
-    writeFileSync(file, JSON.stringify({ ...out, ankur: { ...ankur, crews: [e] } }) + '\n')
+    writeFileSync(file, JSON.stringify({ ...out, ankur: crewOnlyArgs(ankur, e) }) + '\n')
   } catch (err) {
     throw usage(`cannot write ${flat(file)}: ${(err as Error).message}`)
   }
@@ -967,7 +1017,8 @@ export function argsFileOut(f: Flags, out: Obj): Obj {
   }
   if (out.direct !== undefined) short.direct = out.direct
   if (out.missingWorktrees !== undefined) short.missingWorktrees = out.missingWorktrees
-  if (inside) short.workflowArgs = { ankurFile: flat(p) }
+  // with a crew in another repo among several, only the per-crew args are right for each crew
+  if (inside && !(wf.length > 1 && (out.ankur.crews as Obj[]).some(isCross))) short.workflowArgs = { ankurFile: flat(p) }
   if (wf.length > 0) short.workflows = wf
   return short
 }

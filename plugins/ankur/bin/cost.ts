@@ -7,7 +7,7 @@ import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, 
 import path from 'node:path'
 import { absDirOf, budgetRaises } from './inbox.ts'
 import { CREW_NAME_PREFIXES } from './names.ts'
-import { configOf, flat, isObj, need, parseLabel, readJson, str } from './core.ts'
+import { runConfigOf, flat, isObj, need, parseLabel, readJson, str } from './core.ts'
 import { StoreBusy, createExclusive, readJsonl, withLock, writeJsonAtomic } from './lock.ts'
 import { transcriptsOf } from './transcripts.ts'
 import type { Flags, Obj } from './core.ts'
@@ -441,7 +441,7 @@ export const approvedSince = (plan: Obj | null): number | undefined => {
 
 /** Whether a budget holds the crew `slug` (null: the session, for queue-next) of `plan`. */
 export function budgetVerdict(dir: string, repo: string, plan: Obj | null, slug: string | null): BudgetVerdict {
-  const cfg = configOf(repo)
+  const cfg = runConfigOf(repo)
   const budget = isObj(cfg.budget) ? cfg.budget : undefined
   if (budget === undefined) return { held: false }
   const sid = path.basename(flat(dir))
@@ -524,7 +524,7 @@ function roleOfName(name: string | undefined, crew: string): string {
  * A level that holds any unpriced row has usd null (sumOf), never 0.
  */
 function summaryOf(dir: string, repo: string, usage: Obj[], transcripts: Transcript[], platform: NodeJS.Platform): Obj {
-  const pricing = configOf(repo).pricing
+  const pricing = runConfigOf(repo).pricing
   const plan = planOf(dir)
   const since = approvedSince(plan)
   const rows = since === undefined ? [] : usage.filter((r) => Date.parse(String(r.ts)) >= since)
@@ -644,7 +644,7 @@ export function crewCost(dir: string, repo: string, slug: string): { usd: number
   const of = attributor(dir, repo, slugs, process.platform)
   const rows = usageRows(dir).filter((r) => of(r) === slug)
   if (rows.length === 0) return { usd: null, why: 'not recorded', ...summaryError }
-  const s = sumOf(rows, configOf(repo).pricing)
+  const s = sumOf(rows, runConfigOf(repo).pricing)
   return s.usd === null ? { usd: null, why: `not priced: ${s.unpriced.join(', ')}`, ...summaryError } : { usd: s.usd, ...summaryError }
 }
 
@@ -655,7 +655,7 @@ function costOf(f: Flags): Obj {
   const swept = sweepOrRead(dir, repo, { summary: 'always' })
   // a busy first sweep with no prior reading: the spend is unknown, never 0
   const unknown = swept.busy === true && !existsSync(`${dir}/usage.jsonl`) && !existsSync(`${dir}/usage-cursor.json`)
-  const pricing = configOf(repo).pricing
+  const pricing = runConfigOf(repo).pricing
   const plan = planOf(dir)
   const slugs = slugsOf(plan)
   if (only !== undefined && !slugs.includes(only)) slugs.push(only)

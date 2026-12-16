@@ -10,7 +10,7 @@ The human typed this command, so you act for the client here, and only for the d
 
 Arguments: `$ARGUMENTS`
 
-`<plugin>` is two levels above this skill's base directory (`<plugin>/skills/inbox`). `<ankur dir>` comes from the `[ankur] dir: <path>` note the plugin adds at session start, or from the `Ankur dir:` line `/ankur` prints; don't derive it yourself. If neither is there, tell the human the ankur plugin isn't loaded and stop. `<repo>` is the repo root of this session.
+`<plugin>` is two levels above this skill's base directory (`<plugin>/skills/inbox`). `<ankur dir>` comes from the `[ankur] dir: <path>` note the plugin adds at session start, or from the `Ankur dir:` line `/ankur` prints; don't derive it yourself. If neither is there, tell the human the ankur plugin isn't loaded and stop. `<repo>` is the repo root of this session. In a workspace (a session folder that is not a git repo), it is the repo the session picked, which `node <plugin>/bin/factory.ts workspace --show --dir <ankur dir>` prints.
 
 ## List the open items
 

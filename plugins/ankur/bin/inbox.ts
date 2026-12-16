@@ -6,7 +6,7 @@ import { createHash, randomInt } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { CliError, commonDir, configOf, flat, listOf, readText, refuse, sharedDir, str, usage, need } from './core.ts'
+import { CliError, commonDir, runConfigOf, runHomeOf, flat, listOf, readText, refuse, sharedDir, str, usage, need } from './core.ts'
 import { CODE_WORDS } from './inbox-words.ts'
 import { engineCloseCounts, runFinished } from './run-end.ts'
 import { appendDecision } from './factory/log.ts'
@@ -782,7 +782,7 @@ export function escalate(repo: string, dir: string, input: EscalateInput): Escal
   const dflt = spec.text ?? FALLBACK_TEXT
   const summary: Summary = { risk: oneLine(input.risk) || dflt.risk, onYes: oneLine(input.onYes) || dflt.onYes, onNo: oneLine(input.onNo) || dflt.onNo }
   // Everything that can throw but the append runs before it: a bad ankur.json or an unwritable session dir leaves no item whose code was never shown.
-  const notifies = typeof configOf(repo).notify === 'string'
+  const notifies = typeof runConfigOf(repo).notify === 'string'
   mkdirSync(dir, { recursive: true })
   let open: Obj | null = null
   let out: EscalateOut | null = null
@@ -825,7 +825,7 @@ export function escalate(repo: string, dir: string, input: EscalateInput): Escal
   }
   safeEvent({ event: 'escalate', crew, id: row.id, kind: row.kind, blocking })
   if (notifies) {
-    const n = notify(repo, { ...row, code, message: res.message })
+    const n = notify(runHomeOf(repo) ?? repo, { ...row, code, message: res.message })
     res.notified = n.ok
     if (!n.ok) {
       res.notifyError = n.error

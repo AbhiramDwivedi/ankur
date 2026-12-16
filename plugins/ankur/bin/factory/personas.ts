@@ -1,12 +1,14 @@
 // Personas: parsing and checking persona files, the personas table start passes, and persona-install. Moved
 // unchanged from bin/factory.ts (0.31.0 item 5). Never imports factory.ts, whose top-level await would make an import cycle.
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { flat, listOf, need, readText, refuse, str, usage } from '../core.ts'
 import type { Flags, Obj } from '../core.ts'
 import { personaInstallProof } from '../inbox.ts'
 import { dirOf, gitOrFail, repoOf, run } from './cli.ts'
 import { sessionStartOnce } from './warnings.ts'
+import { homeSessionDir, WORKSPACE_FILE } from '../../hooks/session-dir.ts'
 
 // ==== personas ====
 // A persona is a project agent type file <repo>/.claude/agents/<name>.md (symlinks followed). Role stays the pipeline slot;
@@ -126,6 +128,15 @@ export function areaCovers(area: string, p: string): boolean {
 // persona carries its body, since stage.js runs it as general-purpose with that body inlined. A malformed file is skipped with a warning.
 // `paths` are the area tokens of the description. With an ankur dir, a draft <dir>/personas/<name>.md that is not installed is listed too, as
 // {draft: true, loaded: false, body}: its tasks run as general-purpose with the body inlined until the client approves its install.
+// A session started in a workspace (it holds a workspace pick, hooks/session-dir.ts) runs in a folder that is no repo, so Claude
+// Code loaded the agent files of none of the repos under it: their personas are never loaded, in the picked repo or a crew repo.
+export function inWorkspaceSession(ankurDir: string | undefined, env: Record<string, string | undefined> = process.env): boolean {
+  if (ankurDir === undefined || ankurDir === '') return false
+  const sid = path.basename(flat(ankurDir).replace(/\/+$/, ''))
+  const home = env.HOME || env.USERPROFILE || os.homedir()
+  return sid !== '' && existsSync(`${homeSessionDir(flat(home), sid)}/${WORKSPACE_FILE}`)
+}
+
 export function buildPersonas(repo: string, ankurDir?: string): { personas: Obj; warnings: string[] } {
   const personas: Obj = {}
   const warnings: string[] = []
@@ -145,6 +156,7 @@ export function buildPersonas(repo: string, ankurDir?: string): { personas: Obj;
   }
   if (names.length === 0 && drafts.length === 0) return { personas, warnings }
   const started = sessionStartOnce()
+  const workspace = inWorkspaceSession(ankurDir)
   for (const n of [...names, ...drafts]) {
     const draft = !names.includes(n)
     const file = `${draft ? draftDir : dir}/${n}`
@@ -164,7 +176,7 @@ export function buildPersonas(repo: string, ankurDir?: string): { personas: Obj;
       warnings.push(`persona file ${file} is skipped: ${fault}`)
       continue
     }
-    const loaded = !draft && started !== undefined && !(changed > started)
+    const loaded = !draft && !workspace && started !== undefined && !(changed > started)
     const readOnly = personaReadOnly(doc.fm)
     const description = doc.fm.description as string
     personas[name] = {
@@ -173,6 +185,8 @@ export function buildPersonas(repo: string, ankurDir?: string): { personas: Obj;
     }
     if (draft) {
       warnings.push(`persona ${name} is a draft awaiting the client (${file}); its tasks run as ${readOnly ? READ_ONLY_HOST : 'general-purpose'} with the draft inlined until the client approves \`factory persona-install\``)
+    } else if (!loaded && workspace) {
+      warnings.push(`persona ${name} (${file}) is in a repo under the workspace folder this session started in, so the session has not loaded it; its tasks run as ${readOnly ? READ_ONLY_HOST : 'general-purpose'} with its definition inlined`)
     } else if (!loaded) {
       warnings.push(`persona ${name} (${file}) is ${started === undefined ? "not known to be loaded (I can't read the session start)" : 'newer than the session start, so this session has not loaded it'}; its tasks run as ${readOnly ? READ_ONLY_HOST : 'general-purpose'} with its definition inlined. Restart the session to load it`)
     }

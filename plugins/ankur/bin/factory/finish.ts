@@ -20,14 +20,15 @@ import { concludeFrontmatterMerge } from '../fragments.ts'
 import { cmdOwnsCheck } from './crew.ts'
 import { setCrewState } from './decisions.ts'
 import { gateGit, knowledgeConfigRefusal } from './knowledge-cmds.ts'
-import { retireBranch, retireWorktree, sweepMembers, worktreesOf } from './retire.ts'
+import { retireBranch, retireCheckouts, retireWorktree, sweepMembers, worktreesOf } from './retire.ts'
 import type { RetireCtx, RetireWhy } from './retire.ts'
 import { retro } from './retro-mods.ts'
 import { countedQc, crewRunsOf, factorySpawned, isLive, jsonLines, reportsOf, runOf, runsOfSessions } from './runs.ts'
 import { CREW_NAME_PREFIXES } from '../names.ts'
 import { crewBranch, crewWorktree, dirOf, intOr, PLUGIN, repoOf, run } from './cli.ts'
 import { loadPlan, patchPlan } from './plan-file.ts'
-import { settingsFor } from './settings.ts'
+import { settingsFor, settingsOf } from './settings.ts'
+import { crewRepoOf, resolveCrewRepo } from './crew-repo.ts'
 import { appendDecision, appendEvent } from './log.ts'
 import { rolesWithTypes } from './roles.ts'
 
@@ -209,7 +210,7 @@ function mergeCrew(f: Flags, dir: string, repo: string, target: string, crew: Ob
   if (needQc && mergeHeadVerdict(plan, ruling, head, patch) !== undefined) return { rework: 'reqc' }
   if (needRed || (needQc && head !== ruling?.head)) {
     try {
-      cmdCheck({ dir, slug, cwd: wt, expect: 'green' })
+      cmdCheck({ dir, repo, slug, cwd: wt, expect: 'green' })
     } catch {
       return { rework: 'reqc' }
     }
@@ -246,16 +247,22 @@ function mergeCrew(f: Flags, dir: string, repo: string, target: string, crew: Ob
   // once, on the landed head and before the crew's worktree is retired; a report, never a gate
   const acceptanceAfter = acceptanceAfterLanding(dir, wt, slug, crew)
   const own = new Set(fresh.crews.filter(isObj).flatMap((c: Obj) => CREW_NAME_PREFIXES.map((p) => `${p}${c.slug}`)))
+  // another crew whose branch starts with this one's (crew b and crew b-x): its worktrees are its own
+  const longer = [...own].filter((b) => b !== crewBr && b.startsWith(`${crewBr}-`))
   for (const w of worktreesOf(repo)) {
-    if (w.path === wt || w.branch === undefined || own.has(w.branch) || !w.branch.startsWith(`${crewBr}-`)) continue
+    if (w.path === wt || w.branch === undefined || own.has(w.branch) || !w.branch.startsWith(`${crewBr}-`) || w.branch.startsWith(`${crewBr}--`)) continue
+    if (longer.some((b) => (w.branch as string).startsWith(`${b}-`))) continue
     if (run(repo, ['merge-base', '--is-ancestor', `refs/heads/${w.branch}`, `refs/heads/${crewBr}`]).status === 0) run(repo, ['worktree', 'remove', w.path])
   }
   // the crew's own worktree and branch (ankur-<slug>, or truss-<slug> from an older run) are retired now: the target holds the branch, so nothing is archived // ankur-allow-truss
   const x: RetireCtx = { dir, repo, target, mainTop: worktreesOf(repo)[0]?.path ?? repo }
+  // its member checkouts in a crew repo of a workspace run go with it
+  const leftCheckouts = retireCheckouts(x, crewBr, { crew: slug, run: runId, why: 'merged' })
   const crewWt = worktreesOf(repo).find((w) => w.branch === crewBr)
   const kept = crewWt !== undefined ? retireWorktree(x, crewWt, { crew: slug, run: runId, why: 'merged' }) : retireBranch(x, crewBr, { crew: slug, run: runId, why: 'merged', worktree: null })
   // The run's member worktrees are retired by sweepMembers once every crew has had its turn
-  return kept !== undefined && crewWt !== undefined ? { merged: true, left: [{ path: crewWt.path, branch: crewBr, why: kept }], acceptanceAfterLanding: acceptanceAfter } : { merged: true, acceptanceAfterLanding: acceptanceAfter }
+  const left = [...leftCheckouts, ...(kept !== undefined && crewWt !== undefined ? [{ path: crewWt.path, branch: crewBr, why: kept }] : [])]
+  return left.length > 0 ? { merged: true, left, acceptanceAfterLanding: acceptanceAfter } : { merged: true, acceptanceAfterLanding: acceptanceAfter }
 }
 
 // When the repo finish merged into is the plugin's own repo, one warning per plugin agents/*.md the merges
@@ -300,8 +307,9 @@ function agentFileWarnings(repo: string, before: string, target: string): string
 
 // The merge gate for a direct (solo or lean) crew. mergeCrew's steps, the red and QC gates switched by the crew's booleans.
 export function cmdLand(f: Flags): Obj {
-  const repo = repoOf(f)
   const slug = need(f, 'slug')
+  // the repo the crew works in: the run's own, or its crew repo in the workspace
+  const repo = crewRepoOf(dirOf(f), repoOf(f), slug).repo
   const settings = settingsFor(f, repo)
   if (settings.merge === 'single') throw usage('single merge mode runs on the project manager path')
   const dir = dirOf(f)
@@ -474,7 +482,14 @@ function finishRun(f: Flags, held: Map<string, string>): Obj {
     const newest = latestQc(c.slug, files, since)
     const ruling = newest === undefined ? undefined : qcRuling(newest.text)
     if (ruling === undefined || ruling.verdict !== 'PASS') continue
-    const r = mergeCrew(f, dir, repo, settings.target, c, ruling, audits, qcFails(c.slug, countedQc(dir, c.slug, files), since), undefined, wfRun.id, held.get(String(c.slug)))
+    // a crew in another repo of the workspace merges there, into that repo's own target
+    const where = resolveCrewRepo(dir, repo, c.repo)
+    if ('error' in where) {
+      out.refused.push({ slug: c.slug, why: where.error })
+      continue
+    }
+    const crewTarget = where.cross ? settingsOf(where.repo, dir).target : settings.target
+    const r = mergeCrew(f, dir, where.repo, crewTarget, c, ruling, audits, qcFails(c.slug, countedQc(dir, c.slug, files), since), undefined, wfRun.id, held.get(String(c.slug)))
     if (r.merged) {
       out.merged.push(c.slug)
       if (r.acceptanceAfterLanding !== undefined) out.after.push({ slug: c.slug, r: r.acceptanceAfterLanding })
@@ -492,9 +507,28 @@ function finishRun(f: Flags, held: Map<string, string>): Obj {
   for (const s of out.merged) terminal.set(s, 'merged')
   const mainTop = worktreesOf(repo)[0]?.path ?? repo
   out.leftWorktrees.push(...sweepMembers({ dir, repo, target: settings.target, mainTop }, tdir, wfRun.id, terminal, out.merged))
+  // a terminal crew in another repo of the workspace: its member checkouts there, and a dropped crew's own worktree and branch
+  const present = new Set<string>()
+  for (const c of loadPlan(dir).crews) {
+    const why = isObj(c) && typeof c.slug === 'string' ? terminal.get(c.slug) : undefined
+    if (why === undefined || why === 'merged') continue
+    const where = resolveCrewRepo(dir, repo, c.repo)
+    if ('error' in where || !where.cross) continue
+    const cx: RetireCtx = { dir, repo: where.repo, target: settingsOf(where.repo, dir).target, mainTop: worktreesOf(where.repo)[0]?.path ?? where.repo }
+    const crewBr = crewBranch(where.repo, c.slug)
+    out.leftWorktrees.push(...retireCheckouts(cx, crewBr, { crew: c.slug, run: wfRun.id, why }))
+    if (why !== 'dropped') continue
+    const w = worktreesOf(where.repo).find((v) => v.branch === crewBr)
+    const kept = w !== undefined ? retireWorktree(cx, w, { crew: c.slug, run: wfRun.id, why }) : run(where.repo, ['rev-parse', '--verify', '-q', `refs/heads/${crewBr}`]).status === 0 ? retireBranch(cx, crewBr, { crew: c.slug, run: wfRun.id, why, worktree: null }) : undefined
+    if (kept !== undefined && w !== undefined) out.leftWorktrees.push({ path: w.path, branch: crewBr, why: kept })
+  }
   // each merged crew's sweep reports what it left; a later crew's sweep may have removed it, and the same one is listed per pass.
   // Report each still-present worktree once.
-  const present = new Set(worktreesOf(repo).map((w) => w.path))
+  for (const w of worktreesOf(repo)) present.add(w.path)
+  for (const c of loadPlan(dir).crews) {
+    const where = isObj(c) && typeof c.repo === 'string' && c.repo !== '' ? resolveCrewRepo(dir, repo, c.repo) : undefined
+    if (where !== undefined && !('error' in where) && where.cross) for (const w of worktreesOf(where.repo)) present.add(w.path)
+  }
   const seen = new Set<string>()
   out.leftWorktrees = out.leftWorktrees.filter((l) => {
     if (!present.has(l.path) || seen.has(l.path)) return false

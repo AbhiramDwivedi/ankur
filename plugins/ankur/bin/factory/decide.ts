@@ -13,6 +13,7 @@ import { localTime } from '../../hooks/register.ts'
 import { goalOf, RUN_GOAL } from '../../hooks/intake.ts'
 import { dirOf, FACTORY, gitOrFail, parseFlags, repoOf, run } from './cli.ts'
 import { loadPlan } from './plan-file.ts'
+import { resolveCrewRepo } from './crew-repo.ts'
 import { settingsFor } from './settings.ts'
 import { appendDecision, appendDecisionLine } from './log.ts'
 import { heavyMain } from './heavy.ts'
@@ -136,12 +137,22 @@ const SHA = /^[0-9a-f]{7,64}$/
 // Every path the goal's merged crews changed: the union of `git diff --name-only base...head` over this session's merge ledger rows
 // of the goal (`run` for the first goal), renames split into both paths. Fails closed with the reason when the change cannot be
 // known: a crew the plan marks merged for the goal has no row, no row exists, or a row's range cannot be read.
-function goalChange(g: GoalCheck): { paths: string[] } | { unknown: string } {
+export function goalChange(g: GoalCheck): { paths: string[] } | { unknown: string } {
   const goal = g.goalId ?? RUN_GOAL
   const session = path.basename(g.dir)
-  const rows = readJsonl(`${sharedDir(g.repo)}/ledger.jsonl`).rows.filter((r) => r.kind === 'merge' && r.session === session && r.goal === goal)
   const plan = loadPlan(g.dir)
-  const merged = (Array.isArray(plan.crews) ? plan.crews : []).filter((c: unknown) => isObj(c) && c.status === 'merged' && goalOf(c) === goal).map((c: Obj) => String(c.slug))
+  const crews: Obj[] = (Array.isArray(plan.crews) ? plan.crews : []).filter(isObj)
+  // a crew in another repo of the workspace changed that repo, not this one: its range is not this repo's change (and its
+  // commits are not here to diff), so it is left out; a crew repo that does not resolve leaves the change unknown
+  const elsewhere = new Set<string>()
+  for (const c of crews) {
+    if (typeof c.repo !== 'string' || c.repo === '') continue
+    const r = resolveCrewRepo(g.dir, g.repo, c.repo, { bind: false })
+    if ('error' in r) return { unknown: `crew ${String(c.slug)} names a repo that does not resolve: ${r.error}` }
+    if (r.cross) elsewhere.add(String(c.slug))
+  }
+  const rows = readJsonl(`${sharedDir(g.repo)}/ledger.jsonl`).rows.filter((r) => r.kind === 'merge' && r.session === session && r.goal === goal && !elsewhere.has(String(r.crew)))
+  const merged = crews.filter((c) => c.status === 'merged' && goalOf(c) === goal && !elsewhere.has(String(c.slug))).map((c) => String(c.slug))
   const missing = merged.filter((s: string) => !rows.some((r) => r.crew === s))
   if (missing.length > 0) return { unknown: `merged crew ${missing.join(', ')} of the goal has no merge ledger row, so its change is not known` }
   if (rows.length === 0) return { unknown: 'no merge ledger row of the goal is on record, so its change is not known' }

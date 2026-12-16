@@ -8,7 +8,7 @@ import type { On } from 'claude-code'
 import type { Bloomed, FloorView, Pictures, Tab } from './types.ts'
 import type { FillView, ReadLate } from '../../types/index.d.ts'
 import { CHECK_MS, crewFill, inspected, openFill, readItem, refusedBy, stuckActions, type Verb } from './actions.ts'
-import { createDiscovery, createLoader, emptyView, fixtureView, slash, type Fs } from './load.ts'
+import { createDiscovery, createLoader, emptyView, fixtureView, floorRepo, slash, type Fs } from './load.ts'
 import { band, glance, pane } from './view.tsx'
 import { bandColumns } from './view/band.tsx'
 import { PREVIEW_KEY, crewKey, scrollStep } from './style.ts'
@@ -89,6 +89,16 @@ async function animate($: any): Promise<void> {
 }
 
 // the slice of $.fs the floor reads with, built where a hook calls it (a const bound to a function, so the engine's scan follows `$` into it)
+// The home folder, or undefined when the engine gives none: a workspace session's pick is then not read.
+const homeOf = async ($: any): Promise<string | undefined> => {
+  try {
+    const h = (await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE'))
+    return typeof h === 'string' && h !== '' ? h : undefined
+  } catch {
+    return undefined
+  }
+}
+
 // The session's id, or undefined when the engine gives none: the floor then shows the newest run.
 const sessionIdOf = async ($: any): Promise<string | undefined> => {
   try {
@@ -292,6 +302,8 @@ export function setupFloor(on: On): void {
   let late: ReadLate | null = null
   let lateJson = 'null'
   let cwd = '.'
+  // the home folder, where a workspace session keeps its pick of a repo (hooks/session-dir.ts)
+  let home: string | undefined
   // the reveals of the open preview and of the expanded crew
   const previewReveal = newReveal()
   const crewReveal = newReveal()
@@ -305,7 +317,7 @@ export function setupFloor(on: On): void {
     let failure: string | null = null
     try {
       if (target === null || !target.pinned) {
-        const got = await discovery.pick(fs, cwd, session, now)
+        const got = await discovery.pick(fs, await floorRepo(fs, cwd, home, session), session, now)
         own = got.own
         if (got.dir !== null) target = { kind: 'run', path: got.dir, pinned: false }
       } else own = null
@@ -351,6 +363,7 @@ export function setupFloor(on: On): void {
         description: 'Open the ankur factory floor: /floor [run dir] | /floor fixture <state.json>',
       })
       cwd = e.cwd
+      home = await homeOf($)
       const fs = fsOf($)
       // after a hot reload the module starts over; the view atom still names what it showed
       session = await sessionIdOf($)

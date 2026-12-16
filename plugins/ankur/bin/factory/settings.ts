@@ -1,13 +1,14 @@
 // The repo's ankur.json as the factory reads it: merge mode and target, the knowledge doc keys and layout. Split from
 // bin/factory/shared.ts (0.32.0 item 8). Never imports factory.ts, whose top-level await would make an import cycle.
 import path from 'node:path'
-import { existsSync } from 'node:fs'
-import { configOf, flat, isObj, readJson, repoPathOf } from '../core.ts'
+import { existsSync, renameSync, writeFileSync } from 'node:fs'
+import { boundToOtherRun, commonDir, configOf, flat, isObj, readJson, repoPathOf } from '../core.ts'
 import { resolveConfigPath } from '../names.ts'
 import type { Flags, Obj } from '../core.ts'
 import { budgetsOf, rulesIndex as knowledgeRulesIndex } from '../knowledge.ts'
 import type { KCfg } from '../knowledge.ts'
 import { run } from './cli.ts'
+import { withLock } from '../lock.ts'
 
 // The target a run's plan.json sets, or undefined: no dir, no plan, a plan that does not parse, or no string `target`.
 // plan-check refuses a target that is not a branch name; a bad one found here is ignored, so the config target stands.
@@ -28,6 +29,41 @@ export function validBranchName(name: string): boolean {
   if (/[\u0000- \u007f~^:?*[\\]/.test(name) || name.includes('..') || name.includes('@{') || name.includes('//')) return false
   return name.split('/').every((part) => part !== '' && !part.startsWith('.') && !part.endsWith('.lock'))
 }
+// The pinned targets of a workspace run's crew repos: <dir>/crew-targets.json, the repo's git common dir -> its target.
+const PINS = 'crew-targets.json'
+function pinsOf(dir: string): Obj {
+  try {
+    const v = existsSync(`${dir}/${PINS}`) ? readJson(`${dir}/${PINS}`) : {}
+    return isObj(v) ? v : {}
+  } catch {
+    return {}
+  }
+}
+function pinnedTargetOf(dir: string | undefined, repo: string): string | undefined {
+  if (dir === undefined || dir === '') return undefined
+  const t = pinsOf(dir)[commonDir(repo)]
+  return typeof t === 'string' && validBranchName(t) ? t : undefined
+}
+// Pins `target` for `repo` under the run's pins lock, unless another command pinned one first: the first pin wins, so two crews
+// of one repo starting at once merge into the same branch. Returns the pinned target.
+function pinTarget(dir: string | undefined, repo: string, target: string): string {
+  if (dir === undefined || dir === '' || !existsSync(dir) || !validBranchName(target)) return target
+  try {
+    return withLock(dir, 'crew-targets', () => {
+      const pins = pinsOf(dir)
+      const key = commonDir(repo)
+      const had = pins[key]
+      if (typeof had === 'string' && validBranchName(had)) return had
+      const tmp = `${dir}/${PINS}.${process.pid}.tmp`
+      writeFileSync(tmp, `${JSON.stringify({ ...pins, [key]: target }, null, 2)}\n`)
+      renameSync(tmp, `${dir}/${PINS}`)
+      return target
+    })
+  } catch {
+    // an unwritable run dir, or a lock held too long, pins nothing; the target is read again next time
+    return target
+  }
+}
 // `settingsOf` for a command whose flags may carry --dir: the plan's target wins when that dir is known.
 export function settingsFor(f: Flags, repo: string): ReturnType<typeof settingsOf> {
   const d = f.dir
@@ -45,8 +81,13 @@ export function settingsOf(repo: string, dir?: string): { merge: string; target:
   }
   const hasMerge = typeof cfg.merge === 'string' && cfg.merge !== ''
   const hasTarget = typeof cfg.target === 'string' && cfg.target !== ''
-  const planTarget = planTargetOf(dir)
-  const target = planTarget ?? (hasTarget ? cfg.target : run(repo, ['branch', '--show-current']).out)
+  // the plan's target is the run's own repo's; a crew repo of another repo's run keeps its own target, pinned in the run dir
+  // the first time it is read, so a later checkout of another branch in that repo never moves where its crews merge
+  const cross = boundToOtherRun(repo)
+  const planTarget = cross ? undefined : planTargetOf(dir)
+  const pinned = cross ? pinnedTargetOf(dir, repo) : undefined
+  const read = planTarget ?? pinned ?? (hasTarget ? cfg.target : run(repo, ['branch', '--show-current']).out)
+  const target = cross && pinned === undefined && read !== '' ? pinTarget(dir, repo, read) : read
   const hasT = hasTarget || planTarget !== undefined
   return { merge: hasMerge ? cfg.merge : 'sequential', target, source: hasMerge && hasT ? (planTarget !== undefined ? 'plan.json' : `.claude/${path.basename(p)}`) : hasMerge || hasT ? 'mixed' : 'default' }
 }
