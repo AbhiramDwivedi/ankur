@@ -3,10 +3,11 @@
 // stopped, so a poll costs one stat when nothing changed and only the new lines when something did.
 import { createReducer, type Plan, type PlanCrew, type Reducer, type Crew } from './reduce.ts'
 import { engineCloseCounts, runFinished } from '../../bin/run-end.ts'
+import { RUN_MARKERS } from '../../bin/names-pure.ts'
 import { renderMermaidAscii, type AsciiRenderOptions } from './vendor/zombie-mermaid.js'
 import { agentLabel, agentRole, agentWords, isAgentId, TEXT, withoutGoalId } from './text.ts'
 import { GLYPH } from './style.ts'
-import type { AdrView, CostSummary, CrewView, DecisionView, DiagramView, FloorView, NeedView } from './types.ts'
+import type { AdrView, CostSummary, CrewView, DecisionView, DiagramView, FloorView, NeedView, SetupView } from './types.ts'
 
 // The slice of $.fs the loader uses; the hook hands it `$.fs`.
 export interface Fs {
@@ -25,7 +26,7 @@ const INBOX_TAIL = 2 * 1024 * 1024
 // loadedAt stays 0 until something has read: a read that found no run, or failed, passes the time it read at.
 export const emptyView = (error: string | null = null, now = 0): FloorView => ({
   source: 'none', dir: null, goal: null, loadedAt: now, eventLines: 0, finishedAt: null, approvedAt: null, own: null, pinned: false,
-  crews: [], needs: [], decisions: [], adrs: [], diagrams: [], cost: null, newestEventAt: null, error,
+  crews: [], needs: [], decisions: [], adrs: [], diagrams: [], cost: null, newestEventAt: null, error, setup: null,
 })
 
 const text = async (fs: Fs, path: string, options?: { offset?: number; length?: number }): Promise<string> => {
@@ -453,13 +454,128 @@ const isFinished = (r: RunState): boolean => runFinished(r.rawPlan)
 
 // The run dir to show: the session's own <git common dir>/ankur/<session> when it has a plan.json, else the newest run dir
 // under <git common dir>/ankur that has a plan.json.
-export async function newestRunDir(fs: Fs, repo: string, sessionId?: string): Promise<string | null> {
+// Whether a session folder is a run: it holds one of RUN_MARKERS. Every session gets a folder, so one with none of them never started a
+// run. A run before its plan holds the decision log /ankur:run opens first, or the client brief.
+export async function isRunDir(fs: Fs, dir: string): Promise<boolean> {
+  for (const file of RUN_MARKERS) {
+    try {
+      if (await fs.exists(`${dir}/${file}`)) return true
+    } catch {
+      // unreadable: the next marker may still say
+    }
+  }
+  return false
+}
+
+// The newest mtime of a run's markers and its events file, or 0 when none has one: how recent a run with no plan is.
+async function activityOf(fs: Fs, dir: string): Promise<number> {
+  let t = 0
+  for (const file of [...RUN_MARKERS, 'events.jsonl']) {
+    try { t = Math.max(t, (await fs.stat(`${dir}/${file}`)).mtimeMs) } catch { /* not there */ }
+  }
+  return t
+}
+
+// The main session's own work, folded from its main-work event lines (docs/events.schema.json): the newest stage it showed, the ankur
+// agents still running and the question cards still open, each by the tool_use_id that pairs its start with its end.
+export interface SetupAcc {
+  first: string | null
+  last: string | null
+  stage: SetupView['stage'] | null
+  agents: Map<string, SetupView['agents'][number]>
+  asks: Map<string, { questions: number; since: string }>
+}
+export const newSetup = (): SetupAcc => ({ first: null, last: null, stage: null, agents: new Map(), asks: new Map() })
+
+const SKILL_STAGE: Record<string, SetupView['stage']> = { 'ankur:init': 'architecture', 'ankur:brief': 'requirements' }
+
+// Folds one parsed event line into `acc`; any line that is not a valid main-work line changes nothing.
+export function foldSetup(acc: SetupAcc, o: Record<string, unknown>): void {
+  if (o?.event !== 'main-work' || o.v !== 1 || typeof o.ts !== 'string' || Number.isNaN(Date.parse(o.ts))) return
+  const ts = o.ts
+  const call = typeof o.call === 'string' && o.call !== '' ? o.call : null
+  switch (o.step) {
+    case 'skill': {
+      const stage = typeof o.skill === 'string' ? SKILL_STAGE[o.skill] : undefined
+      if (stage !== undefined) acc.stage = stage
+      break
+    }
+    case 'agent':
+      if (call === null || typeof o.type !== 'string' || o.type === '') return
+      acc.agents.set(call, { type: o.type, title: s(o.title), model: s(o.model), since: ts })
+      if (o.mode === 'plan' || o.mode === 'amend') acc.stage = 'plan'
+      break
+    case 'agent-done':
+      if (call === null) return
+      acc.agents.delete(call)
+      break
+    case 'ask':
+      if (call === null) return
+      acc.asks.set(call, { questions: typeof o.questions === 'number' && o.questions >= 0 ? Math.floor(o.questions) : 0, since: ts })
+      break
+    case 'ask-done':
+      if (call === null) return
+      acc.asks.delete(call)
+      break
+    case 'reset':
+      acc.agents.clear()
+      acc.asks.clear()
+      break
+    default:
+      return
+  }
+  if (acc.first === null || Date.parse(ts) < Date.parse(acc.first)) acc.first = ts
+  if (acc.last === null || Date.parse(ts) > Date.parse(acc.last)) acc.last = ts
+}
+
+// The setup a run shows until its plan is approved. `start` is the `## Run` heading's time; `plan` the plan as read, or null.
+// A Workflow logs its start but not its end (it runs on after its call returns), so one that started before the plan file was last
+// written counts as over: planWrittenMs is that write's time, or null with no plan file.
+export function setupView(acc: SetupAcc, start: string | null, plan: Pick<Plan, 'crews' | 'approvedAt'> | null, planWrittenMs: number | null = null): SetupView {
+  for (const [call, a] of acc.agents) if (a.type.startsWith('workflow:') && planWrittenMs !== null && Date.parse(a.since) <= planWrittenMs) acc.agents.delete(call)
+  // what was left open before the newest `## Run` heading belongs to an earlier run in the same folder
+  const startMs = start === null ? NaN : Date.parse(start)
+  if (!Number.isNaN(startMs)) {
+    for (const [call, a] of acc.agents) if (Date.parse(a.since) < startMs) acc.agents.delete(call)
+    for (const [call, a] of acc.asks) if (Date.parse(a.since) < startMs) acc.asks.delete(call)
+  }
+  const planning = [...acc.agents.values()].length > 0 && acc.stage === 'plan'
+  const stage: SetupView['stage'] = plan !== null && plan.crews.length > 0 && plan.approvedAt === null && !planning ? 'approval'
+    : plan !== null && plan.crews.length === 0 ? 'plan' : acc.stage ?? 'starting'
+  const agents = [...acc.agents.values()].sort((a, b) => Date.parse(a.since) - Date.parse(b.since))
+  const asks = [...acc.asks.values()]
+  const since = asks.map(a => a.since).sort((a, b) => Date.parse(a) - Date.parse(b))[0]
+  return {
+    startedAt: start ?? acc.first, stage, agents,
+    asking: since === undefined ? null : { questions: asks.reduce((n, a) => n + a.questions, 0), since },
+    lastAt: acc.last,
+  }
+}
+
+// The start time and goal of a `## Run <iso> | <goal>` heading, or nulls when the line is not one.
+export function runHeading(line: string): { at: string | null; goal: string | null } {
+  const m = /^## Run (\S+)(?: \| (.*))?$/.exec(line.trim())
+  if (m === null) return { at: null, goal: null }
+  const at = Number.isNaN(Date.parse(m[1] ?? '')) ? null : new Date(Date.parse(m[1]!)).toISOString()
+  const goal = (m[2] ?? '').trim()
+  return { at, goal: goal === '' ? null : goal }
+}
+
+// A run the floor shows: one with a plan, or one before its plan that did something in the last LIVE_MS (an older one was left).
+async function shownRun(fs: Fs, dir: string, now: number): Promise<boolean> {
+  if (await fs.exists(`${dir}/plan.json`)) return true
+  if (!(await isRunDir(fs, dir))) return false
+  const t = await activityOf(fs, dir)
+  return t > 0 && now - t <= LIVE_MS
+}
+
+export async function newestRunDir(fs: Fs, repo: string, sessionId?: string, now = Date.now()): Promise<string | null> {
   const common = await gitCommonDir(fs, repo)
   if (common === null) return null
   const root = `${common}/ankur`
   if (sessionId && /^[A-Za-z0-9._-]+$/.test(sessionId) && sessionId !== 'shared') {
     try {
-      if (await fs.exists(`${root}/${sessionId}/plan.json`)) return `${root}/${sessionId}`
+      if (await shownRun(fs, `${root}/${sessionId}`, now)) return `${root}/${sessionId}`
     } catch {
       // fall back to the newest run
     }
@@ -474,11 +590,12 @@ export async function newestRunDir(fs: Fs, repo: string, sessionId?: string): Pr
   for (const e of entries) {
     if (e.kind !== 'dir' || e.name === 'shared') continue
     try {
-      const st = await fs.stat(`${root}/${e.name}/events.jsonl`)
-      if (!(await fs.exists(`${root}/${e.name}/plan.json`))) continue
-      if (best === null || st.mtimeMs > best.t) best = { dir: `${root}/${e.name}`, t: st.mtimeMs }
+      const dir = `${root}/${e.name}`
+      if (!(await shownRun(fs, dir, now))) continue
+      const t = await activityOf(fs, dir)
+      if (t > 0 && (best === null || t > best.t)) best = { dir, t }
     } catch {
-      // no events yet
+      // unreadable: not a run
     }
   }
   return best?.dir ?? null
@@ -490,15 +607,19 @@ export const LIVE_MS = 24 * 3_600_000
 export interface Pick { dir: string | null; own: { dir: string; finishedAt: string } | null }
 
 // Chooses the run a floor that was not told one shows: the session's own run while it is unfinished, else the newest live run (newest
-// approvedAt), else the own run, else the newest run by events (newestRunDir). It writes nothing; a poll lists <git common dir>/ankur and
-// stats each run's plan.json and events.jsonl, and reads a plan.json only when its mtime changed.
+// approvedAt), else the own run, else the newest run by events (newestRunDir). A run counts from its first marker (RUN_MARKERS), so a
+// run still setting up, with no plan yet, is the session's own run too. It writes nothing; a poll lists <git common dir>/ankur and
+// stats each run's plan.json and events.jsonl (and a run with no plan its markers), and reads a plan.json only when its mtime changed.
 export function createDiscovery() {
   const plans = new Map<string, { mtimeMs: number; approvedAt: number; finished: boolean }>()
+  // session folders found to hold no run, by the folder's own mtime then: a marker or a plan written into one changes it, so an
+  // unchanged folder is not looked into again
+  const bare = new Map<string, number>()
   let commonKey = ''
   let common: string | null = null
   return {
     async pick(fs: Fs, repo: string, sessionId: string | undefined, now: number): Promise<Pick> {
-      if (commonKey !== repo) { common = await gitCommonDir(fs, repo); commonKey = repo; plans.clear() }
+      if (commonKey !== repo) { common = await gitCommonDir(fs, repo); commonKey = repo; plans.clear(); bare.clear() }
       if (common === null) return { dir: null, own: null }
       const root = `${common}/ankur`
       let entries: Awaited<ReturnType<Fs['list']>>
@@ -510,8 +631,24 @@ export function createDiscovery() {
       for (const e of entries) {
         if (e.kind !== 'dir' || e.name === 'shared') continue
         const dir = `${root}/${e.name}`
+        // the session's own folder is always looked into: a folder's mtime can be coarse or 0, and its own run must never be missed
+        if (e.name !== sessionId && bare.get(dir) === e.mtimeMs) { seen.add(dir); continue }
         try {
-          const ps = await fs.stat(`${dir}/plan.json`)
+          let ps: { mtimeMs: number }
+          try {
+            ps = await fs.stat(`${dir}/plan.json`)
+          } catch {
+            // a run before its plan (its decision log or client brief is there): the session's own run, or the newest by activity;
+            // never a live run to follow, which needs an approved plan
+            if (!(await isRunDir(fs, dir))) { bare.set(dir, e.mtimeMs); seen.add(dir); continue }
+            // one that has done nothing for LIVE_MS was left before its plan (the client walked away, init stopped): never shown
+            const t = await activityOf(fs, dir)
+            seen.add(dir)
+            if (!(t > 0) || now - t > LIVE_MS) continue
+            if (newest === null || t > newest.t) newest = { dir, t }
+            if (e.name === sessionId) own = { dir, finishedAt: new Date(t).toISOString(), finished: false }
+            continue
+          }
           let p = plans.get(dir)
           if (p === undefined || p.mtimeMs !== ps.mtimeMs) {
             let raw: unknown = null
@@ -527,10 +664,11 @@ export function createDiscovery() {
           if (e.name === sessionId) own = { dir, finishedAt: new Date(events).toISOString(), finished: p.finished }
           else if (!p.finished && !Number.isNaN(p.approvedAt) && events > 0 && now - events <= LIVE_MS && (live === null || p.approvedAt > live.approved)) live = { dir, approved: p.approvedAt }
         } catch {
-          // no plan.json: not a run
+          // unreadable: not a run
         }
       }
       for (const k of plans.keys()) if (!seen.has(k)) plans.delete(k)
+      for (const k of bare.keys()) if (!seen.has(k)) bare.delete(k)
       if (own !== null && !own.finished) return { dir: own.dir, own: null }
       if (live !== null) return { dir: live.dir, own: own === null ? null : { dir: own.dir, finishedAt: own.finishedAt } }
       if (own !== null) return { dir: own.dir, own: null }
@@ -604,6 +742,8 @@ interface RunState {
   diagrams: DiagramView[] | null
   costSig: string | null
   cost: CostSummary | null
+  setup: SetupAcc // the main session's own work, from the event log's main-work lines
+  runHead: string // the last `## Run` heading of decisions.md, or ''
 }
 
 export function createLoader() {
@@ -614,7 +754,7 @@ export function createLoader() {
     st = {
       dir, repo: parent(parent(parent(dir))), reducer: createReducer(), events: newLog('events'), messages: newLog('messages'), verdicts: new Map(),
       planSig: null, plan: null, rawPlan: null, inboxKey: null, decisionsSig: null, decisions: [], inboxSig: null, needs: [],
-      adrs: null, adrDir: '', diagrams: null, costSig: null, cost: null,
+      adrs: null, adrDir: '', diagrams: null, costSig: null, cost: null, setup: newSetup(), runHead: '',
     }
     return st
   }
@@ -696,13 +836,15 @@ export function createLoader() {
       fs, r, r.events,
       (line, no) => {
         try {
-          if (r.reducer.event(JSON.parse(line)) === 'version') r.reducer.skip('events.jsonl', no, 'version')
+          const o = JSON.parse(line)
+          foldSetup(r.setup, o)
+          if (r.reducer.event(o) === 'version') r.reducer.skip('events.jsonl', no, 'version')
         } catch {
           r.reducer.skip('events.jsonl', no, 'json')
         }
       },
       no => r.reducer.skip('events.jsonl', no, 'json'),
-      () => { r.reducer = createReducer() },
+      () => { r.reducer = createReducer(); r.setup = newSetup() },
     )
   }
 
@@ -773,7 +915,9 @@ export function createLoader() {
         head = block.split('\n').reverse().find(l => l.startsWith('## Run ')) ?? ''
       }
     }
-    r.decisions = parseDecisions(`${head}\n${offset > 0 ? body.slice(body.indexOf('\n') + 1) : body}`)
+    const all = `${head}\n${offset > 0 ? body.slice(body.indexOf('\n') + 1) : body}`
+    r.decisions = parseDecisions(all)
+    r.runHead = all.split('\n').reverse().find(l => l.startsWith('## Run ')) ?? ''
   }
 
   async function readInbox(fs: Fs, r: RunState): Promise<void> {
@@ -854,9 +998,9 @@ export function createLoader() {
     get dir() { return st?.dir ?? null },
     async poll(fs: Fs, rawDir: string, now: number): Promise<FloorView> {
       const dir = trim(rawDir)
-      // a run dir that is not there, or has no plan.json, is a path that cannot be read, not a run with no crews yet
-      // (a dir with an events file but no plan yet is a run that is just starting, and reads as one)
-      if (!(await fs.exists(`${dir}/plan.json`)) && !(await fs.exists(`${dir}/events.jsonl`))) {
+      // a run dir that is not there, or holds neither a run marker nor an events file, is a path that cannot be read, not a run with
+      // no crews yet (a dir with its decision log, client brief or events file but no plan yet is a run that is just starting)
+      if (!(await isRunDir(fs, dir)) && !(await fs.exists(`${dir}/events.jsonl`))) {
         return emptyView(TEXT.readFailed(dir, (await fs.exists(dir)) ? TEXT.noPlanFile : TEXT.noSuchFolder), now)
       }
       const r = st !== null && st.dir === dir ? st : reset(dir)
@@ -874,11 +1018,17 @@ export function createLoader() {
         try { finishedAt = new Date((await fs.stat(`${dir}/events.jsonl`)).mtimeMs).toISOString() } catch { finishedAt = new Date(0).toISOString() }
       }
       const done = finishedAt !== null
+      const head = runHeading(r.runHead)
+      const planMtimeMs = Number((r.planSig ?? '').split(':')[1])
+      // until its plan is approved the run shows what its main session is doing
+      const setup = done || (r.plan !== null && r.plan.approvedAt !== null) ? null : setupView(r.setup, head.at, r.plan, r.plan === null || !Number.isFinite(planMtimeMs) ? null : planMtimeMs)
+      const planGoal = r.plan === null ? null : shortTitle(r.plan)
       return {
-        source: 'run', dir, goal: r.plan === null ? null : shortTitle(r.plan), loadedAt: now, eventLines: r.events.lines, finishedAt, approvedAt: r.plan?.approvedAt ?? null, own: null, pinned: false,
+        source: 'run', dir, goal: planGoal ?? (head.goal === null ? null : shortened(head.goal)), loadedAt: now, eventLines: r.events.lines, finishedAt, approvedAt: r.plan?.approvedAt ?? null, own: null, pinned: false,
         crews: run.crews.map(c => { const v = crewView(c, r.verdicts.get(c.slug) ?? null, r.plan?.goals ?? []); return done ? { ...v, stuck: null } : v }),
         needs: r.needs, decisions: r.decisions,
         adrs: ownedAdrs(r.adrs ?? [], r.adrDir, r.plan?.crews.flatMap(c => c.owns) ?? []), diagrams: r.diagrams ?? [], cost: r.cost, newestEventAt: run.newestEventAt, error: null,
+        setup,
       }
     },
   }
@@ -901,6 +1051,6 @@ export async function fixtureView(fs: Fs, file: string, now: number): Promise<Fl
     crews: (run.crews ?? []).map((c: Crew) => crewView({ ...c, projectManager: c.projectManager ?? null, members: c.members ?? [] })),
     needs, decisions, adrs: snap.adrs ?? [],
     diagrams: typeof snap.design?.architecture === 'string' ? diagramsOf(snap.design.architecture) : [],
-    cost: null, newestEventAt: null, error: null,
+    cost: null, newestEventAt: null, error: null, setup: null,
   }
 }

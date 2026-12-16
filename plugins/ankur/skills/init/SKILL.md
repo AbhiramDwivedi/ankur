@@ -49,6 +49,7 @@ Run it in the foreground and wait for its hand-back. The design engineer runs ou
 
 The brief's first line is `Mode: init`. After it, the brief gives:
 
+- the shell rules: the output of `node <plugin>/bin/factory.ts brief-rules`, pasted word for word (`<plugin>` is two levels above this skill's base directory). The worktrees plugin gives the design engineer a worktree although the call names none, and the plugin refuses a worktree Agent call whose brief lacks them;
 - the repo root, `<repo>`, as an absolute path;
 - the existing architecture doc and ADR folder you found in step 2, or "none found";
 - when the client ran `/ankur:init` with a goal: the goal, word for word, and that the design engineer also adds a domain section for each domain the goal touches, so a repo with no code yet still gets a doc;

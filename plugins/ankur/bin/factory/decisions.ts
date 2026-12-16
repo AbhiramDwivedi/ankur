@@ -1,7 +1,7 @@
-// Crew decisions and per-crew state: crew-decision, decision-reply, decision-ack, knowledge-commit, crew-learned, crew-follow-ups,
+// Crew decisions and per-crew state: crew-decision, decision-reply, decision-ack, knowledge-commit, crew-learned, crew-follow-ups, crew-judged,
 // decisions. Moved unchanged from bin/factory.ts (0.31.0 item 5). Never imports factory.ts, whose top-level await would make an
 // import cycle.
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { isObj, need, readJson, refuse, str, usage } from '../core.ts'
 import type { Flags, Obj } from '../core.ts'
 import { localTime } from '../../hooks/register.ts'
@@ -301,6 +301,63 @@ export function cmdCrewFollowUps(f: Flags): Obj {
   if (fresh.length) appendFileSync(`${CREW_STATE(dir, slug)}/follow-ups.jsonl`, fresh.map((i) => JSON.stringify(i) + '\n').join(''))
   return { slug, added: fresh.length, total: have.length + fresh.length }
 }
+// ==== kept QC state (crew-judged) ====
+
+// What a stopped crew judged, kept for its resume: crews/<slug>/judged.json, {lastQc?, ux?, stress?}. lastQc is the last QC FAIL that
+// went to a fix round or stopped the crew ({label, verdict "FAIL", head, round, held: the first line of each finding the fix round got});
+// ux the review that passed ({label, head}); stress the head the stress test left ({label, head, defects}). stage.js writes it at a stop
+// and clears it at a pass; start --resume hands it back as entry.judged (judgedFor in start.ts).
+export const JUDGED_FILE = (dir: string, slug: string): string => `${CREW_STATE(dir, slug)}/judged.json`
+const JUDGED_LABEL = /^[A-Za-z0-9._-]+$/
+const JUDGED_SHA = /^[0-9a-f]{7,64}$/
+/** The record with its malformed parts dropped; undefined when nothing is left. */
+export function judgedParts(v: unknown): Obj | undefined {
+  if (!isObj(v)) return undefined
+  const out: Obj = {}
+  const q = v.lastQc
+  if (isObj(q) && typeof q.label === 'string' && JUDGED_LABEL.test(q.label) && q.verdict === 'FAIL' && typeof q.head === 'string' && JUDGED_SHA.test(q.head) && Number.isInteger(q.round) && (q.round as number) >= 1) {
+    const held = Array.isArray(q.held) ? q.held.filter((h): h is string => typeof h === 'string' && h.trim() !== '').slice(0, 30).map((h) => h.split('\n')[0]!.trim().slice(0, 300)) : []
+    out.lastQc = { label: q.label, verdict: 'FAIL', head: q.head, round: q.round, held }
+  }
+  const u = v.ux
+  if (isObj(u) && typeof u.label === 'string' && JUDGED_LABEL.test(u.label) && typeof u.head === 'string' && JUDGED_SHA.test(u.head)) out.ux = { label: u.label, head: u.head }
+  const st = v.stress
+  if (isObj(st) && typeof st.label === 'string' && JUDGED_LABEL.test(st.label) && typeof st.head === 'string' && JUDGED_SHA.test(st.head) && Number.isInteger(st.defects) && (st.defects as number) >= 0) out.stress = { label: st.label, head: st.head, defects: st.defects }
+  return Object.keys(out).length ? out : undefined
+}
+/** The crew's kept record, or undefined when it has none (or none that parses). */
+export function judgedOf(dir: string, slug: string): Obj | undefined {
+  return judgedParts(readQuiet(JUDGED_FILE(dir, slug)))
+}
+/** Drops the crew's kept record; a missing file is fine. */
+export function clearJudged(dir: string, slug: string): void {
+  rmSync(JUDGED_FILE(dir, slug), { force: true })
+}
+// factory crew-judged --slug <slug> (--set=<json> | --clear): replaces the crew's kept QC state, or drops it. A --set whose parts are all
+// malformed is refused, so a garbled runner line never wipes a good record. Prints {slug, saved: true, parts}.
+export function cmdCrewJudged(f: Flags): Obj {
+  const dir = dirOf(f)
+  const slug = need(f, 'slug')
+  if (!SLUG.test(slug)) throw usage(`--slug ${slug} is not a crew slug`)
+  if (f.clear === true) {
+    clearJudged(dir, slug)
+    return { slug, saved: true, parts: [] }
+  }
+  let v: unknown
+  try {
+    v = JSON.parse(need(f, 'set'))
+  } catch {
+    throw usage('--set is not JSON')
+  }
+  const rec = judgedParts(v)
+  if (rec === undefined) throw usage('--set must be a JSON object with at least one well-formed part: lastQc, ux or stress')
+  mkdirSync(CREW_STATE(dir, slug), { recursive: true })
+  const p = JUDGED_FILE(dir, slug)
+  writeFileSync(`${p}.tmp`, JSON.stringify(rec) + '\n')
+  renameSync(`${p}.tmp`, p)
+  return { slug, saved: true, parts: Object.keys(rec) }
+}
+
 // d-<crew>-<n> in the order they were made: by crew, then n as a number.
 function byDecisionId(a: string, b: string): number {
   const split = (s: string): [string, number] => {

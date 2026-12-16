@@ -2,6 +2,17 @@
 
 Newest first. The [README](README.md) covers what Ankur does and how to use it. The plugin was called truss before 0.36.0 and foundry before 0.12.0; entries below 0.36.0 use the old names. <!-- ankur-allow-truss --> Since 0.27.0, every entry uses the role names of the project manager rename: the project manager leads a crew, and the program manager (PM) is the main session.
 
+## 0.48.1 (2026-12-16)
+
+A crew that stops in the middle of QC now picks up where it left off. Before, a stop (the rework allowance spent, a question for the program manager, or a run that died) lost the crew's QC state, so the resumed crew's QC started again at round 1 with no earlier report and no fix diff, and UX review and stress testing ran again. Now the stage saves the last QC round, the head it judged and the heads UX review and stress last passed on in `crews/<slug>/judged.json` when the crew stops, and `factory start` hands them back on resume. The resumed QC is the next round: it gets the earlier report, the fix diff and the same scoped-findings rule as any second round. UX review and stress testing are skipped when the code hasn't changed since they passed, or when the crew stopped inside its QC loop, and otherwise they are told what they judged before. A PASS clears the saved record. The fix builder after a program manager's ruling now also gets the findings the ruling answers.
+
+The program manager and direct crews get the same second-round QC brief as the stage. `node <plugin>/bin/factory.ts qc-round-brief --report <report> --head <sha>` prints it, with the stage's own rule for scoping findings, and the program manager pastes it word for word.
+
+- **The factory floor shows a run from its first step.** Before, `/floor` said "no ankur run found" until the plan existed, so a run that was writing its architecture doc, asking you questions or drafting its plan showed nothing. Now the floor opens the run as soon as it starts. The band and the pane show the stage (writing the architecture doc, taking the client brief, drafting the plan, plan ready for your approval), how long the run has gone, each ankur agent at work with what it's doing and since when, and the questions waiting on you. The crews show once you approve the plan, as before.
+- **A design engineer's brief is no longer refused for missing shell rules.** The worktrees plugin gives an agent a worktree even when the call doesn't ask for one, and ankur refuses a worktree agent whose brief lacks its shell rules. The briefs for the design engineer that writes the architecture doc and the one that drafts the plan now carry the rules, and the note ankur gives the main session at start says that any writing agent needs them.
+
+Update with `claude plugin marketplace update ankur`, then `claude plugin update ankur@ankur`, then restart Claude Code.
+
 ## 0.48.0 (2026-12-15)
 
 The QC engineer and the stage now judge a crew by one rulebook, `agents/qc-engineer.md`, and the stage holds every FAIL to it in code. A finding fails the crew only when its label names one of the five causes (broken behaviour, security, data loss, a missed goal or requirement, work outside the goal) and it cites a file, symbol, hunk or contract requirement, or when it is a written-rule finding that holds. The QC brief no longer adds causes of its own: a missing feature-map entry, a wrong doc line outside a docs crew and an unexplained guard are notes, and work in a non-goal fails only when it changes behaviour.

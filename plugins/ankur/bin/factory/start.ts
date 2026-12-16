@@ -12,7 +12,7 @@ import { parsePlan, planVerdict, unbannered } from '../../hooks/register.ts'
 import { goalOf, RUN_GOAL } from '../../hooks/intake.ts'
 import { acceptanceCommand, contractOf, goalSections, qcJudges } from './goal-file.ts'
 import { guardedOf, isTestPath, mergeIn, operationInProgress, ownsOutside } from './crew.ts'
-import { CREW_STATE, followUpsOf, learnedOf, readQuiet, setCrewState } from './decisions.ts'
+import { clearJudged, CREW_STATE, followUpsOf, judgedOf, learnedOf, readQuiet, setCrewState } from './decisions.ts'
 import { redRecord } from './finish.ts'
 import { escalate, verifiedItems } from '../inbox.ts'
 import { buildPersonas } from './personas.ts'
@@ -580,6 +580,13 @@ function cmdStartResume(f: Flags, c: StartCtx, slug: string, kind: string): Obj 
     // the QC follow-ups an earlier run of the crew found (crew-follow-ups) still ride on its result
     const followUps = followUpsOf(c.dir, slug)
     if (followUps.length) entry.followUps = followUps
+    // what the crew judged before its stop (crew-judged): an answers or stale resume goes on with it; a merge-ready resume (a passed
+    // crew sent back) starts clean, so its QC is round 1 of a new loop and never reads an old FAIL
+    if (kind === 'merge-ready') clearJudged(c.dir, slug)
+    else {
+      const judged = judgedFor(c.dir, slug, wt, runs)
+      if (judged !== undefined) entry.judged = judged
+    }
     entry.headBefore = headBefore
     if (syncConflicts !== undefined) entry.syncConflicts = syncConflicts
     entry.freshAnswers = fresh
@@ -607,6 +614,43 @@ function cmdStartResume(f: Flags, c: StartCtx, slug: string, kind: string): Obj 
   } finally {
     releaseLease(c.dir, `finisher-${slug}`, lease.token)
   }
+}
+
+// The crew's kept QC state for a resume (crew-judged), with the report texts filled in from the crew's runs (the newest agent under the
+// label that returned a result, else reports/<slug>/<label>.md). A lastQc whose head the crew branch no longer holds is dropped: its fix
+// diff would mean nothing. The texts are data for the next QC and stress test; a missing one leaves the brief to name the findings only.
+const JUDGED_TEXT_MAX = 60000
+export function judgedFor(dir: string, slug: string, wt: string, runs: WfRun[]): Obj | undefined {
+  const rec = judgedOf(dir, slug)
+  if (rec === undefined) return undefined
+  const textOf = (label: string): string | undefined => {
+    for (let i = runs.length - 1; i >= 0; i--) {
+      const run = runs[i] as WfRun
+      for (let k = run.agents.length - 1; k >= 0; k--) {
+        const a = run.agents[k] as RunAgent
+        if (a.label !== label || !a.hasResult) continue
+        const r = a.result
+        const t = typeof r === 'string' ? r : isObj(r) && typeof r.report === 'string' ? r.report : undefined
+        if (t !== undefined && t.trim() !== '') return t.slice(0, JUDGED_TEXT_MAX)
+      }
+    }
+    const file = `${dir}/reports/${slug}/${label}.md`
+    return existsSync(file) ? readFileSync(file, 'utf8').slice(0, JUDGED_TEXT_MAX) : undefined
+  }
+  const out: Obj = { ...rec }
+  if (isObj(rec.lastQc)) {
+    const q = rec.lastQc
+    if (run(wt, ['merge-base', '--is-ancestor', String(q.head), 'HEAD']).status !== 0) delete out.lastQc
+    else {
+      const text = textOf(String(q.label))
+      out.lastQc = { ...q, ...(text !== undefined ? { text } : {}) }
+    }
+  }
+  if (isObj(rec.stress)) {
+    const text = textOf(String(rec.stress.label))
+    if (text !== undefined) out.stress = { ...rec.stress, text }
+  }
+  return Object.keys(out).length ? out : undefined
 }
 
 // 0.29.0 item 5: the crew's answers store, <dir>/crews/<slug>/answers.json. Each row is one ruling {at, text} plus `after`, the
@@ -805,6 +849,8 @@ export function cmdStart(f: Flags): Obj {
     appendEvent(dir, { event: 'spawn', crew: slug, agent: slug, agentId: null, type: 'workflow-crew', ...roleDefaults(roles, 'planner'), by: 'factory' })
     appendDecision(dir, `started workflow crew ${slug} in stage ${crew.stage}${goalOf(crew) === RUN_GOAL ? '' : ` of goal ${goalOf(crew)}`} | worktree ${path.basename(wt)} from ${settings.target}; the cap leaves ${slots - 1} slot(s)`)
     slots--
+    // a fresh start of the crew keeps nothing an older run of the same slug judged
+    clearJudged(ctx.dir, String(crew.slug))
     entries.push(crewEntry(ctx, crew, wt, { resume: null }))
   }
   // Running workflow crews that were already running before this call. --transcript T names the runs root (its parent); without it nothing can be read.
