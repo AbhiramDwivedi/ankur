@@ -29,7 +29,7 @@ export type CrewView = {
   estAgents: number | null
   members: MemberView[]
   qc: 'PASS' | 'FAIL' | null
-  counts: { work: number; qc: number; runner: number; retry: number }
+  counts: { work: number; qc: number; runner: number; retry: number; rounds?: number }
   latest: string | null
   latestTs: string | null
   stuck: StuckView | null
