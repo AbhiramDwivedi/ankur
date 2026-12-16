@@ -719,8 +719,58 @@ export function allowanceSpent(plan: Plan | undefined, fails: number): boolean {
   return allowance !== undefined && fails > allowance
 }
 
-export function allowanceRefusal(crew: string, fails: number, allowance: number): string {
-  return `${ALLOWANCE_REFUSAL} ${crew} has ${fails} QC FAILs this run and reworkAllowance is ${allowance}. Start no more QCs: send main a message that starts with "${ALLOWANCE_BLOCKED}", with the last QC's findings.`
+export function allowanceRefusal(crew: string, fails: number, allowance: number, counted: readonly string[] = [crew]): string {
+  const others = counted.filter(c => c.toLowerCase() !== crew.toLowerCase())
+  const scope = others.length === 0 ? '' : ` (counted with ${others.join(', ')}, the same crew under earlier names)`
+  return `${ALLOWANCE_REFUSAL} ${crew} has ${fails} QC FAILs this run${scope} and reworkAllowance is ${allowance}. Start no more QCs: send main a message that starts with "${ALLOWANCE_BLOCKED}", with the last QC's findings.`
+}
+
+// A program-manager-path re-plan decision: `re-planned: <slug> as <slug>-<n>`, n >= 2, with an optional `[crew] ` prefix,
+// as factory decide writes it in the decision field. Undefined for any other decision, the Workflow path's `from qc-<k>` included.
+const PM_REPLAN = /^(?:\[[A-Za-z0-9._-]+\] )?re-planned: ([A-Za-z0-9._-]+) as ([A-Za-z0-9._-]+)(?=$|[\s|,;.:])/
+export function pmReplanOf(decision: string): { slug: string; successor: string; n: number } | undefined {
+  const m = PM_REPLAN.exec(decision.trim())
+  if (m?.[1] === undefined || m[2] === undefined) return undefined
+  const slug = m[1].replace(/\.+$/, '')
+  const successor = m[2].replace(/\.+$/, '')
+  const n = successor.startsWith(`${slug}-`) && /^[0-9]+$/.test(successor.slice(slug.length + 1)) ? Number(successor.slice(slug.length + 1)) : NaN
+  return Number.isSafeInteger(n) && n >= 2 ? { slug, successor, n } : undefined
+}
+
+// The successor n of every logged program-manager-path re-plan of plan crew `slug`, in file order. factory decide refuses a
+// re-plan line past the crew's honoured ones (PM_REPLANS plus the client's approved `replan` items), so every line here counts.
+export function pmReplansOf(log: string, slug: string): number[] {
+  const ns: number[] = []
+  for (const line of log.replace(/\r/g, '').split('\n')) {
+    const m = /^- [^|]*\|\s*([^|]*)/.exec(line)
+    const r = m?.[1] === undefined ? undefined : pmReplanOf(m[1])
+    if (r !== undefined && r.slug === slug) ns.push(r.n)
+  }
+  return ns
+}
+
+// The crews whose QC FAILs count toward project manager `crew`'s rework allowance. A successor project manager
+// (`<slug>-<n>`, started after a CHECKPOINT, an idle stop or a re-plan) is the same plan crew under a later name, so it carries
+// on the count of the names before it: the plan crew is n 1, each successor its own n, and the count runs over the names with
+// a report folder from the newest logged re-plan successor at or below the caller's n (n 1 when none) up to the caller. A
+// logged re-plan is the one fresh start. A name that is no plan crew or successor counts alone. Sorted by n, caller included.
+export function allowanceCrews(plan: Plan | undefined, crew: string, folders: readonly string[], log: string): string[] {
+  const target = plan === undefined ? undefined : planCrewFor(plan, crew)
+  if (plan === undefined || target === undefined) return [crew]
+  const base = target.slug
+  const nOf = (name: string): number | undefined => {
+    if (name === base) return 1
+    const t = planCrewFor(plan, name)
+    return t?.slug === base && t.slug !== name ? Number(name.slice(base.length + 1)) : undefined
+  }
+  const own = nOf(crew) ?? 1
+  const from = Math.max(1, ...pmReplansOf(log, base).filter(n => n <= own))
+  const named = new Map<string, number>([[crew, own]])
+  for (const f of folders) {
+    const n = nOf(f)
+    if (n !== undefined && n >= from && n <= own) named.set(f, n)
+  }
+  return [...named].sort((a, b) => a[1] - b[1]).map(([name]) => name)
 }
 
 // a QC-named spawn of a crew whose allowance is spent is refused
@@ -2306,16 +2356,30 @@ async function qcFilesOf($: $, dir: string, crew: string, since: number, withTex
 }
 
 // The crew's QC FAILs this run, with the plan's allowance rule; undefined when the plan sets none (v1, no or a bad
-// reworkAllowance, an approvedAt that doesn't parse, no ankur dir).
-// A plan read or QC-folder read that overruns its bound counts as no rule.
-async function failsOf($: $, state: State, crew: string): Promise<{ plan: Plan; fails: number } | undefined> {
+// reworkAllowance, an approvedAt that doesn't parse, no ankur dir). A successor project manager's count runs on from the names
+// before it (allowanceCrews): the report folders under reports/ and the decision log's re-plan lines say which. No log is no
+// re-plan. A plan read, folder list, log read or QC-folder read that overruns its bound counts as no rule.
+async function failsOf($: $, state: State, crew: string): Promise<{ plan: Plan; fails: number; crews: string[] } | undefined> {
   const plan = await planWithin($, state, PLAN_READ_MS)
   const since = runStart(plan)
   if (plan === undefined || reworkAllowanceOf(plan) === undefined || since === undefined) return undefined
   const dir = await rootOf($, state)
   if (dir === undefined) return undefined
-  const files = await within($, EVENT_WAIT_MS, () => qcFilesOf($, reportDir(dir, crew), crew, since, true))
-  return files === undefined ? undefined : { plan, fails: qcFails(crew.toLowerCase(), files, since) }
+  const crews = await within($, EVENT_WAIT_MS, async () => {
+    const reports = `${dir}/reports`
+    const folders = (await $.fs.exists(reports)) ? (await $.fs.list(reports)).filter(f => f.kind === 'dir').map(f => f.name) : []
+    const logPath = `${dir}/decisions.md`
+    const log = (await $.fs.exists(logPath)) ? String(await $.fs.read(logPath)) : ''
+    return allowanceCrews(plan, crew, folders, log)
+  })
+  if (crews === undefined) return undefined
+  let fails = 0
+  for (const c of crews) {
+    const files = await within($, EVENT_WAIT_MS, () => qcFilesOf($, reportDir(dir, c), c, since, true))
+    if (files === undefined) return undefined
+    fails += qcFails(c.toLowerCase(), files, since)
+  }
+  return { plan, fails, crews }
 }
 
 // A QC-named Agent call from inside a crew whose rework allowance is spent is refused
@@ -2326,8 +2390,8 @@ async function allowanceGate($: $, state: State, crew: string, name: unknown): P
   const counted = await failsOf($, state, crew)
   const verdict = counted === undefined ? undefined : qcAllowanceVerdict(counted.plan, crew.toLowerCase(), folded, counted.fails)
   const allowance = counted === undefined ? undefined : reworkAllowanceOf(counted.plan)
-  const refused = verdict === undefined || allowance === undefined ? undefined : { deny: allowanceRefusal(crew, counted?.fails ?? 0, allowance) }
-  if (refused !== undefined) await logRule($, `rework allowance gate refused a QC spawn in crew ${crew}: ${counted?.fails} QC FAILs this run`)
+  const refused = verdict === undefined || allowance === undefined ? undefined : { deny: allowanceRefusal(crew, counted?.fails ?? 0, allowance, counted?.crews) }
+  if (refused !== undefined) await logRule($, `rework allowance gate refused a QC spawn in crew ${crew}: ${counted?.fails} QC FAILs this run across ${counted?.crews.join(', ')}`)
   return refused
 }
 

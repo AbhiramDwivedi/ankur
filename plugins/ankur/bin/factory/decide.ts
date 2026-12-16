@@ -9,7 +9,8 @@ import type { Flags, Obj } from '../core.ts'
 import { readJsonl, writeJsonAtomic } from '../lock.ts'
 import { resolveRunDir } from '../names.ts'
 import { stripBlanketSuite } from '../testmap.ts'
-import { localTime } from '../../hooks/register.ts'
+import { localTime, planCrewFor, pmReplanOf } from '../../hooks/register.ts'
+import type { Plan } from '../../hooks/register.ts'
 import { goalOf, RUN_GOAL } from '../../hooks/intake.ts'
 import { dirOf, FACTORY, gitOrFail, parseFlags, repoOf, run } from './cli.ts'
 import { loadPlan } from './plan-file.ts'
@@ -17,6 +18,7 @@ import { resolveCrewRepo } from './crew-repo.ts'
 import { settingsFor } from './settings.ts'
 import { appendDecision, appendDecisionLine } from './log.ts'
 import { heavyMain } from './heavy.ts'
+import { PM_REPLANS, replanRoom } from './runs.ts'
 
 // ==== decide ====
 
@@ -51,6 +53,28 @@ export function isSessionDirUnderCommon(repo: string, dir: string, platform: str
   }
   return norm(real(parent)) === norm(real(resolveRunDir(common)))
 }
+// A program-manager-path re-plan line (`re-planned: <slug> as <slug>-<n>`) names a plan crew and a successor that is no other
+// crew's slug, and is logged only while the crew has a re-plan left: PM_REPLANS on the program manager's word, one more for each
+// `replan` item the client approved. The hook starts the successor's fresh QC count from every such line, so a line past the cap
+// is refused here (exit 1), never written and ignored. No readable plan skips the name checks; the cap holds either way.
+function checkPmReplan(dir: string, r: { slug: string; successor: string }): void {
+  let plan: Plan | undefined
+  try {
+    plan = loadPlan(dir) as unknown as Plan
+  } catch {
+    plan = undefined
+  }
+  if (plan !== undefined) {
+    if (planCrewFor(plan, r.slug)?.slug !== r.slug) throw refuse({ error: `re-planned: ${r.slug} is not a crew of the plan; log the re-plan under the plan crew's slug` })
+    if (planCrewFor(plan, r.successor)?.slug !== r.slug) throw refuse({ error: `re-planned: ${r.successor} is another crew of the plan, not a successor of ${r.slug}; name the successor ${r.slug}-<n> with an n no crew uses` })
+  }
+  const { logged, allowed } = replanRoom(dir, r.slug)
+  if (logged >= allowed) {
+    throw refuse({
+      error: `re-planned: ${r.slug} has ${logged} logged re-plan${logged === 1 ? '' : 's'} and may take ${allowed} (${PM_REPLANS} on the program manager's word, plus one for each replan item the client approved). Escalate a replan item naming ${r.slug}, and log the re-plan only after the client approves it`,
+    })
+  }
+}
 export function cmdDecide(f: Flags, platform: string = process.platform): Obj {
   const dir = dirOf(f)
   const forms = (['line', 'checker', 'run'] as const).filter((k) => f[k] !== undefined)
@@ -72,6 +96,8 @@ export function cmdDecide(f: Flags, platform: string = process.platform): Obj {
   if (form === 'line') {
     const fields = vals.line.split('|').map((s) => s.trim())
     if (fields.length !== 4) throw usage(`--line needs four fields split by |, decision | reason | checker | outcome; got ${fields.length}`)
+    const replan = pmReplanOf(fields[0])
+    if (replan !== undefined) checkPmReplan(dir, replan)
     line = `- ${localTime(Date.now())} | ${fields.join(' | ')}`
   } else if (form === 'checker') {
     if (!/^[1-9]\d*$/.test(vals.checker)) throw usage(`--checker must be a positive integer, got ${vals.checker}`)

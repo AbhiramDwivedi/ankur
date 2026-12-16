@@ -10,7 +10,7 @@ import { transcriptsOf } from '../transcripts.ts'
 import { sessionsOf } from '../cost.ts'
 import { replanApprovals } from '../inbox.ts'
 import { loadPlan } from './plan-file.ts'
-import { qcFails, qcK, unbannered } from '../../hooks/register.ts'
+import { pmReplansOf, qcFails, qcK, unbannered } from '../../hooks/register.ts'
 import type { QcFile } from '../../hooks/register.ts'
 
 // `migrate-names [--repo R] [--yes]` (0.36.0 rename): moves .claude/truss.json to .claude/ankur.json and <git common dir>/truss to // ankur-allow-truss
@@ -177,6 +177,15 @@ function replanApprovalsOf(dir: string, slug: string): number {
   } catch {
     return 0
   }
+}
+// Whether one more logged re-plan of crew `slug` would start a fresh count: the crew's re-plan lines of both forms (`from qc-<k>`
+// on the Workflow path, `as <slug>-<n>` on the program manager path) are fewer than PM_REPLANS plus the client's approved
+// `replan` items for it. factory decide refuses a program-manager-path line past that, so the hook can honour every such line.
+export function replanRoom(dir: string, slug: string): { logged: number; allowed: number } {
+  const p = `${dir}/decisions.md`
+  const log = existsSync(p) ? readFileSync(p, 'utf8') : ''
+  const logged = replansOf(log, slug).length + pmReplansOf(log, slug).length
+  return { logged, allowed: logged < PM_REPLANS ? PM_REPLANS : PM_REPLANS + replanApprovalsOf(dir, slug) }
 }
 // The crew's QC files that count toward its spend: an honoured re-plan starts a fresh count, so only -qc-<k> and later count.
 export function countedQc(dir: string, slug: string, files: readonly QcFile[]): QcFile[] {
