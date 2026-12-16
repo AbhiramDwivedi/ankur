@@ -2,6 +2,14 @@
 
 Newest first. The [README](README.md) covers what Ankur does and how to use it. The plugin was called truss before 0.36.0 and foundry before 0.12.0; entries below 0.36.0 use the old names. <!-- ankur-allow-truss --> Since 0.27.0, every entry uses the role names of the project manager rename: the project manager leads a crew, and the program manager (PM) is the main session.
 
+## 0.49.3 (2026-12-16)
+
+A crew whose project manager is restarted no longer gets a fresh QC rework allowance, so a crew stops for you after the rounds its plan allows.
+
+- **A restarted crew keeps its QC count.** Before, each time a project manager was restarted under a new name (`<slug>-2`, `<slug>-3`, after a checkpoint, a stall or a re-plan), its crew got a fresh rework allowance, so on the project manager path a crew could go through many more QC rounds than the plan allowed. Now a restart carries on the crew's count. Only the crew's one re-plan, logged as `re-planned: <slug> as <slug>-<n>`, starts a fresh count, and `factory decide` refuses a second such line until you approve a `replan` item for that crew.
+
+Update with `claude plugin marketplace update ankur`, then `claude plugin update ankur@ankur`, then restart Claude Code.
+
 ## 0.49.2 (2026-12-16)
 
 Crews now run on Windows, where a run folder is spelled `C:/...`; before, the first crew run stopped on the doubled path.
