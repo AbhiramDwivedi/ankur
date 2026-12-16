@@ -142,16 +142,27 @@ export interface Paint {
   bloomed?: { slug: string; age: number } | null
   // a crew to light from above, the one the person has open
   selected?: string | null
+  // paint pixels per pixel the person will see: above 1 the picture is averaged down to coarse cells afterwards, so every
+  // stroke is kept at least one seen pixel wide and the shapes are drawn larger, or they would average away
+  grain?: number
+  // false leaves the stars out: the cell picture draws its stars as text instead (frame.ts)
+  stars?: boolean
 }
 
 export const BURST_SECONDS = 6
 
+// Design units in paint pixels. On a coarse grid (grain above 1) the shapes are drawn larger, so a leaf or a bloom still spans
+// a few of the pixels the person sees.
+export const scaleOf = (h: number, grain = 1): number => Math.max(0.3, h / 260, grain > 1 ? grain * COARSE_SCALE : 0)
+const COARSE_SCALE = 0.42
+
 // Paints the garden into a w by h canvas.
 export function paint(g: Garden, w: number, h: number, p: Paint): Canvas {
-  const c = new Canvas(w, h)
+  const grain = Math.max(1, p.grain ?? 1)
+  const c = new Canvas(w, h, grain === 1)
   // design units: about one pixel at 260 rows of picture, never too thin to show on a coarse grid
-  const s = Math.max(0.3, h / 260)
-  const lw = (n: number) => Math.max(1, n * s)
+  const s = scaleOf(h, grain)
+  const lw = (n: number) => Math.max(grain, n * s)
   const dawn = g.done ? 1 : g.progress
   // the sky
   c.vgradient(0, h, [
@@ -164,7 +175,7 @@ export function paint(g: Garden, w: number, h: number, p: Paint): Canvas {
   const peakY = lastGround - 0.13 * h
   c.glow(sx, peakY, w * 0.5, COLOR.dawnGlow, 0.12 + 0.5 * dawn, 0.75)
   // stars, fading as the dawn comes and near the summit
-  for (let i = 0; i < 140; i++) {
+  for (let i = 0; i < (p.stars === false ? 0 : 140); i++) {
     const x = rand(i) * w
     const y = rand(i + 500) * h * 0.62
     const near = Math.hypot(x - sx, y - peakY) / w
@@ -174,7 +185,8 @@ export function paint(g: Garden, w: number, h: number, p: Paint): Canvas {
   // the sun, once the run is done
   if (g.done) {
     c.glow(sx, peakY - 14 * s, w * 0.2, COLOR.sun, 0.55)
-    for (let i = 0; i < 9; i++) {
+    // the faint rays need the fine grid: on cells they come out as grey streaks, so the sun shows bare there
+    for (let i = 0; i < (grain === 1 ? 9 : 0); i++) {
       const a = Math.PI * (1.05 + i * 0.1)
       const r0 = 30 * s
       const r1 = (70 + 25 * (i % 2)) * s
@@ -231,24 +243,31 @@ export function paint(g: Garden, w: number, h: number, p: Paint): Canvas {
   for (const pl of g.plants) if (pl.slug === p.selected) {
     const x = pl.x * w
     const y = pl.ground * h
+    // the coarse grid of cells has no soft light: a small mark points down at the plant from the sky instead
+    if (grain > 1) {
+      const top = y * 0.18
+      c.line(x - grain * 1.5, top, x + grain * 1.5, top, grain, COLOR.star, 1)
+      c.line(x, top, x, top + grain * 2, grain, COLOR.star, 1)
+      continue
+    }
     for (let yy = Math.floor(y * 0.25); yy < y; yy++) {
       const half = 6 * s + ((yy - y * 0.25) / (y * 0.75)) * 26 * s
       for (let xx = Math.floor(x - half); xx <= x + half; xx++) c.add(xx, yy, COLOR.star, 0.05 * (1 - Math.abs(xx - x) / half))
     }
   }
-  for (const pl of g.plants) plant(c, pl, w, h, s, p)
+  for (const pl of g.plants) plant(c, pl, w, h, s, p, grain)
   return c
 }
 
-function plant(c: Canvas, pl: PlantSpot, w: number, h: number, s: number, p: Paint): void {
+function plant(c: Canvas, pl: PlantSpot, w: number, h: number, s: number, p: Paint, grain: number): void {
   const x = pl.x * w
   const y = pl.ground * h
-  const lw = (n: number) => Math.max(1, n * s)
+  const lw = (n: number) => Math.max(grain, n * s)
   if (pl.phase === 'seed') {
     c.ellipse(x, y, 7 * s, 2.5 * s, 0, COLOR.mound)
     c.glow(x, y - 2 * s, 9 * s, COLOR.seed, 0.25)
     c.circle(x, y - 1.5 * s, 1.8 * s, COLOR.seed)
-    if (pl.lantern) lantern(c, x, y, s, h, p.t)
+    if (pl.lantern) lantern(c, x, y, s, h, p.t, grain)
     return
   }
   if (pl.phase === 'composted') {
@@ -323,7 +342,7 @@ function plant(c: Canvas, pl: PlantSpot, w: number, h: number, s: number, p: Pai
       c.circle(fx, fy, 1.1 * s, COLOR.firefly, tw)
     }
   }
-  if (pl.lantern) lantern(c, x, y, s, h, p.t)
+  if (pl.lantern) lantern(c, x, y, s, h, p.t, grain)
   // a crew that just merged: its petals burst outward and fade
   if (p.bloomed && p.bloomed.slug === pl.slug && p.bloomed.age < BURST_SECONDS) {
     const k = p.bloomed.age / BURST_SECONDS
@@ -338,10 +357,10 @@ function plant(c: Canvas, pl: PlantSpot, w: number, h: number, s: number, p: Pai
 }
 
 // A lantern on a crook post beside a crew that waits on the person.
-function lantern(c: Canvas, x: number, y: number, s: number, h: number, t: number): void {
+function lantern(c: Canvas, x: number, y: number, s: number, h: number, t: number, grain: number): void {
   const px = x + 16 * s
   const top = y - Math.min(0.3 * h, 70 * s)
-  const lw = Math.max(1, 1.3 * s)
+  const lw = Math.max(grain, 1.3 * s)
   c.line(px, y, px, top, lw, COLOR.post, 0.9)
   for (let i = 0; i < 8; i++) {
     const a0 = Math.PI + (i / 8) * Math.PI

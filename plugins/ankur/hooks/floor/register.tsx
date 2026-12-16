@@ -1,5 +1,5 @@
 // The factory floor: ankur's run drawn by Claude Code. A band above the prompt shows the run's
-// stage timeline and what needs you; /floor opens a pane with Crews, Your move, Decisions, ADRs
+// stage it is on and what needs you; /floor opens a pane with Crews, Your move, Decisions, ADRs
 // and Design. It reads the run dir ankur already writes, through $.fs, polling every 5 s; it never
 // writes to it. An action fills the prompt box after a preview and a confirm; the floor never submits.
 import { atom, read, update } from 'claude-code'
@@ -406,7 +406,7 @@ export function setupFloor(on: On): void {
     return { text: `Factory floor ${isPlaced ? 'opened' : 'is not placed on this surface'}: ${what}` }
   })
 
-  // The band's Floor press (Enter, a click, or its f key) opens the pane here, not in the Button's onPress: that closure keeps
+  // The band's Floor press (Enter once the band has the keys, or a click) opens the pane here, not in the Button's onPress: that closure keeps
   // the `$` of the draw, which the engine counts as an open nobody asked for, and the pane then waits undrawn below 144 columns.
   // The `$` of the press hook is the person's press, so the open is placed at any width, as the command's is.
   on('ui.press', { component: 'AbovePrompt', element: BAND_FLOOR_KEY }, async ($, e) => {
