@@ -17,7 +17,7 @@ import { docKeysOf, knowledgeCfgOf, settingsOf } from './settings.ts'
 import { appendDecision } from './log.ts'
 import { crewRepoOf } from './crew-repo.ts'
 import { excludeScratch, retireCheckouts, worktreesOf } from './retire.ts'
-import { safeName } from '../../hooks/session-dir.ts'
+import { isAbsolutePath, safeName } from '../../hooks/session-dir.ts'
 
 // The existing crew worktree for --slug, and the repo and target it belongs to.
 function crewCtx(f: Flags): { dir: string; repo: string; slug: string; wt: string; target: string } {
@@ -430,7 +430,7 @@ export function guardedOf(c: { dir: string; slug: string; wt: string; target: st
   const fromGoal = existsSync(goalFile) ? acceptanceCommand(readFileSync(goalFile, 'utf8')) : undefined
   const accepted = typeof fromGoal === 'string' ? fromGoal : crew?.acceptanceTest
   const named = typeof accepted === 'string'
-    ? accepted.split(/[\s"'`;&|<>()=]+/).map((t: string) => t.replace(/^\.\//, '')).filter((t: string) => t !== '' && !t.startsWith('/') && !t.startsWith('-') && !t.split('/').includes('..') && (existsSync(`${c.wt}/${t}`) ? statSync(`${c.wt}/${t}`).isFile() : run(c.wt, ['cat-file', '-e', `${base}:${t}`]).status === 0))
+    ? accepted.split(/[\s"'`;&|<>()=]+/).map((t: string) => t.replace(/^\.\//, '')).filter((t: string) => t !== '' && !isAbsolutePath(t) && !t.startsWith('-') && !t.split('/').includes('..') && (existsSync(`${c.wt}/${t}`) ? statSync(`${c.wt}/${t}`).isFile() : run(c.wt, ['cat-file', '-e', `${base}:${t}`]).status === 0))
     : []
   const guarded = new Set<string>(named.filter(isTestPath))
   const touched: Obj[] = []

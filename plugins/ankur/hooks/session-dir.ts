@@ -33,7 +33,11 @@ export const workspacePickPath = (home: string, sessionId: string): string => `$
 // through a link). A pick counts only for a session whose cwd is one of the two.
 export type WorkspacePick = { v: 1; workspace: string; repo: string; pickedAt: string; given?: string }
 
-const absolute = (p: string): boolean => p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\')
+// Whether a path is absolute in either OS's spelling: `/x`, a drive path `C:/x` or `C:\x`, or a UNC share `\\host\x`. A bare
+// drive (`C:x`) is drive-relative, so not absolute. The one rule every hand-written absolute check in the plugin uses; workflows-src/stage
+// has its own copy (isAbsPath in runner.js) because stage.js may import nothing.
+export const isAbsolutePath = (p: string): boolean => p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\')
+const absolute = isAbsolutePath
 
 // The pick in a workspace.json text, or undefined when the text is not a valid pick: both paths absolute, the repo inside the workspace.
 export function parseWorkspacePick(text: string): WorkspacePick | undefined {

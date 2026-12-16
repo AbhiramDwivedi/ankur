@@ -5,7 +5,7 @@ import { parseLabel } from '../bin/label.ts'
 import { NEW, OLD, roleOf, RUN_MARKERS, runDirName } from '../bin/names-pure.ts'
 import { DIRECT_ROLES } from '../bin/roles-list.ts'
 import { amendPlan, goalLine, goalOf, RUN_GOAL } from './intake.ts'
-import { homeSessionDir, pickMatchesCwd, pickOf, resolveSessionRepo, safeName, type SessionRepo } from './session-dir.ts'
+import { homeSessionDir, isAbsolutePath, pickMatchesCwd, pickOf, resolveSessionRepo, safeName, type SessionRepo } from './session-dir.ts'
 
 
 // the agent type every crew project manager runs as; only a project manager the main thread started heads a crew.
@@ -1209,7 +1209,7 @@ export function mainEditVerdict(
     const arch = slashed(ctx.architecture)
     const cut = arch.lastIndexOf('/')
     const dir = cut < 0 ? '' : arch.slice(0, cut)
-    const requirements = dir === '' ? `${repoRoot}/requirements.md` : dir.startsWith('/') ? `${dir}/requirements.md` : `${repoRoot}/${dir.replace(/^\.\//, '')}/requirements.md`
+    const requirements = dir === '' ? `${repoRoot}/requirements.md` : isAbsolutePath(dir) ? `${collapseDots(dir)}/requirements.md` : `${repoRoot}/${dir.replace(/^\.\//, '')}/requirements.md`
     if (path === requirements) return undefined
   }
   return { deny: `${MARK} Refused: the main thread does not edit repo files while a run is active. Delegate this change to a crew or an agent; the PM's own writes are the ankur dir, the requirements doc and .claude/settings.json.` }

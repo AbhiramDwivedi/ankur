@@ -714,9 +714,14 @@ function lastJsonObject(stdout) {
   return null
 }
 
+// whether a path is absolute in either OS's spelling: /x, a drive path C:/x or C:\x, or a UNC share \\host\x. A bare drive (C:x) is
+// drive-relative, so not absolute. The same rule as isAbsolutePath in hooks/session-dir.ts (stage.js may import nothing, so it is copied).
+// It sits beside ankurDir so a step test that loads runner.js gets both.
+const isAbsPath = (p) => /^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(String(p))
+
 // the ankur dir every factory.ts line carries, absolute: an absolute F.dir as is, else resolved against
 // F.repo. A runner or heavy inner command runs with its own cwd, where a relative dir (.git/ankur/<id>) does not resolve.
-const ankurDir = () => (F.dir.startsWith('/') ? F.dir : `${F.repo.replace(/\/+$/, '')}/${F.dir}`)
+const ankurDir = () => (isAbsPath(F.dir) ? F.dir : `${F.repo.replace(/[\\/]+$/, '')}/${F.dir}`)
 
 // the waiter prompt lines, each one string constant. A stub knows a waiter by WAITER_LINE's opening words.
 const WAITER_HEAD = 'Run exactly the one command below, as written. Do not change directory and do not run anything else.'
@@ -3350,10 +3355,10 @@ function holdReaskLines(crew, prev, sorted) {
 // rule file. A call that fails or returns no JSON counts as no match and is named in crew.proofs.
 async function cause6Holds(crew, found) {
   if (!firstQcRound(crew)) return false
-  const dir = F.dir.startsWith('/') ? F.dir : `${F.repo.replace(/\/+$/, '')}/${F.dir}`
+  const dir = ankurDir()
   const one = (v) => `'${String(v).replace(/'/g, "'\\''")}'`
   // only the rule files the QC brief names are read: the architecture doc and the persona files, each repo-relative and single-quoted by `one`
-  const rel = (p) => { const s = String(p).replace(/\\/g, '/'); for (const root of [crew.e.worktree, F.repo]) { const r = String(root || '').replace(/\/+$/, '') + '/'; if (r !== '/' && s.startsWith(r)) return s.slice(r.length) } return s }
+  const rel = (p) => { const s = String(p).replace(/\\/g, '/'); for (const root of [crew.e.worktree, F.repo]) { const r = flatPath(root || '').replace(/\/+$/, '') + '/'; if (r !== '/' && s.startsWith(r)) return s.slice(r.length) } return s }
   const fileArgs = [crew.e.architecture, ...standardsFiles(crew)].filter((p) => typeof p === 'string' && p !== '').map((p) => `--file ${one(rel(p))}`).join(' ')
   for (const f of found) {
     const m = /"([^"]+)"/.exec(f)
