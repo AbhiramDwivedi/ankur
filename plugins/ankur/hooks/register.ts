@@ -5,6 +5,7 @@ import { parseLabel } from '../bin/label.ts'
 import { NEW, OLD, roleOf, RUN_MARKERS, runDirName } from '../bin/names-pure.ts'
 import { DIRECT_ROLES } from '../bin/roles-list.ts'
 import { amendPlan, goalLine, goalOf, RUN_GOAL } from './intake.ts'
+import { homeSessionDir, pickMatchesCwd, pickOf, resolveSessionRepo, safeName, type SessionRepo } from './session-dir.ts'
 
 
 // the agent type every crew project manager runs as; only a project manager the main thread started heads a crew.
@@ -41,6 +42,8 @@ export const CHECKPOINT = 'CHECKPOINT:'
 export const HANDBACK_MIN = 40
 // the note the main session gets at its start, naming this session's ankur folder
 export const DIR_NOTE = '[ankur] dir:'
+// the note a session started in a folder that is not a git repo but holds repos gets at its start (a workspace)
+export const WORKSPACE_NOTE = '[ankur] workspace:'
 // statuses of an agent that is still working or can still be woken
 const LIVE = new Set(['pending', 'running', 'waiting', 'idle'])
 
@@ -119,10 +122,8 @@ export function isInterimStop(descendants: readonly Agent[], tasks: readonly { i
 }
 
 // a name safe as one path segment
-export function safeName(name: string): string {
-  const cleaned = name.replace(/[^A-Za-z0-9._-]+|\.{2,}/g, '-').replace(/-{2,}/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 100)
-  return cleaned === '' ? 'agent' : cleaned
-}
+// safeName lives in session-dir.ts, which the floor and the factory CLI share; re-exported here for its old callers.
+export { safeName }
 
 function slashed(path: string): string {
   return path.replace(/\\/g, '/').replace(/\/+$/, '')
@@ -144,7 +145,7 @@ function collapseDots(path: string): string {
 // `runName` is the run dir's name under the common dir: the old one only when it alone exists (see runDirIn).
 export function ankurDir(gitCommonDir: string | undefined, home: string | undefined, sessionId: string, runName: string = NEW): string | undefined {
   if (gitCommonDir !== undefined && gitCommonDir !== '') return `${slashed(gitCommonDir)}/${runName}/${safeName(sessionId)}`
-  return home !== undefined && home !== '' ? `${slashed(home)}/.claude/ankur/${safeName(sessionId)}` : undefined
+  return home !== undefined && home !== '' ? homeSessionDir(slashed(home), sessionId) : undefined
 }
 
 export function reportDir(dir: string, crew: string): string {
@@ -1768,13 +1769,102 @@ export async function runDirIn(exists: (path: string) => Promise<boolean>, commo
 async function rootOf($: $, state: State, sessionId?: string): Promise<string | undefined> {
   const sid = sessionId ?? (await $.session.id())
   if (state.root !== undefined && state.rootSession === sid) return state.root
-  const common = await gitCommonDir($, await $.session.cwd())
+  const found = await sessionRepo($, sid)
+  const common = found?.common
   const root = ankurDir(common, await homeDir($), sid, await runDirIn(p => $.fs.exists(p), common))
-  if (root !== undefined) {
+  // Only a cwd in git is cached. A workspace session's dir moves when it picks a repo (or picks again before a run), so it
+  // reads its pick on every call: one small file, and the picked repo's common dir is cached in sessionRepo.
+  if (root !== undefined && found?.via === 'cwd') {
     state.root = root
     state.rootSession = sid
   }
   return root
+}
+
+// The repo this session works in: its cwd when that is in git, else the repo it picked in its workspace (session-dir.ts).
+// undefined when it has neither. The picked repo's git common dir is cached per repo path, a failed lookup never.
+// The cwd's own answer is cached too, found or not, so the gates on every call spawn no extra git: a session's cwd does not
+// move, and a folder that becomes a repo mid-session (a `git init`) is seen after a /clear or a reload, which empty both caches.
+const workspaceCommon = new Map<string, string>()
+const cwdCommon = new Map<string, string | null>()
+// The cwd's git common dir through the cache above; undefined when the cwd is not in git. Both caches empty on a /clear.
+async function cwdCommonOf($: $, cwd: string): Promise<string | undefined> {
+  const known = cwdCommon.get(cwd)
+  if (known !== undefined) return known ?? undefined
+  const got = await gitCommonDir($, cwd)
+  cwdCommon.set(cwd, got ?? null)
+  return got
+}
+export function clearRepoCaches(): void {
+  cwdCommon.clear()
+  workspaceCommon.clear()
+}
+export async function sessionRepo($: $, sessionId?: string): Promise<SessionRepo | undefined> {
+  const cwd = await $.session.cwd()
+  const sid = sessionId ?? (await $.session.id())
+  return resolveSessionRepo({
+    cwd,
+    home: await homeDir($),
+    sessionId: sid,
+    commonDirOf: async dir => {
+      if (dir === cwd) return cwdCommonOf($, dir)
+      const hit = workspaceCommon.get(dir)
+      if (hit !== undefined) return hit
+      const got = await gitCommonDir($, dir)
+      if (got !== undefined) workspaceCommon.set(dir, got)
+      return got
+    },
+    read: async p => {
+      try {
+        return (await $.fs.exists(p)) ? String(await $.fs.read(p)) : undefined
+      } catch {
+        return undefined
+      }
+    },
+  })
+}
+
+// The picked repo of a workspace session, as a list to add to the dirs a guard reads; empty in every other session.
+async function workspaceRepoDirs($: $): Promise<string[]> {
+  const found = await safely($, 'workspace repo', () => sessionRepo($))
+  return found?.via === 'workspace' ? [found.repo] : []
+}
+
+// The dir git commands of this session run in: the session repo, else the session cwd.
+async function repoCwd($: $): Promise<string | undefined> {
+  return (await safely($, 'session repo', () => sessionRepo($)))?.repo ?? (await $.session.cwd())
+}
+
+// The workspace note's text: the folder, its repos (at most WORKSPACE_NOTE_REPOS named) and, once picked, the pick. Pure.
+export const WORKSPACE_NOTE_REPOS = 12
+export function workspaceNote(folder: string, repos: readonly string[], picked: string | undefined, sessionDir?: string): string {
+  const named = repos.slice(0, WORKSPACE_NOTE_REPOS).join(', ')
+  const more = repos.length > WORKSPACE_NOTE_REPOS ? ` and ${repos.length - WORKSPACE_NOTE_REPOS} more` : ''
+  const pick = picked === undefined
+    ? 'No repo is picked yet: before a run, pick one with `factory workspace --pick` (see the run skill).'
+    : `This session picked ${picked}; its ankur dir is in that repo.`
+  const own = sessionDir === undefined ? '' : ` The session's own dir, which holds the pick, is ${sessionDir}.`
+  return `${WORKSPACE_NOTE} ${folder} is not a git repo. It holds ${repos.length} repo(s): ${named}${more}. ${pick}${own}`
+}
+
+// The workspace note for a session whose cwd is not in git but has git repos directly under it; undefined otherwise.
+// A child counts as a repo when it holds a .git dir or file; other entries (files, plain folders) are left out.
+async function workspaceNoteOf($: $, sessionId: string | undefined): Promise<string | undefined> {
+  const cwd = await $.session.cwd()
+  if (typeof cwd !== 'string' || cwd === '' || (await cwdCommonOf($, cwd)) !== undefined) return undefined
+  const base = slashed(cwd)
+  const repos: string[] = []
+  for (const entry of await $.fs.list(base)) {
+    if (entry.kind !== 'dir' || entry.name.startsWith('.') || entry.name === 'node_modules') continue
+    if (await $.fs.exists(`${base}/${entry.name}/.git`)) repos.push(entry.name)
+  }
+  if (repos.length === 0) return undefined
+  repos.sort()
+  const sid = sessionId ?? (await $.session.id())
+  const home = await homeDir($)
+  const pick = await pickOf({ home, sessionId: sid, read: async p => ((await $.fs.exists(p)) ? String(await $.fs.read(p)) : undefined) })
+  const own = home !== undefined && home !== '' && sid !== undefined && sid !== '' ? homeSessionDir(slashed(home), sid) : undefined
+  return workspaceNote(base, repos, pick !== undefined && pickMatchesCwd(pick, base) ? pick.repo : undefined, own)
 }
 
 // The same name as bin/factory/warnings.ts SESSION_START_FILE, which reads it; the hook imports nothing from bin.
@@ -2308,7 +2398,7 @@ async function finalReportVerdict($: $, state: State, id: string, text: string):
   if (early !== undefined) return { ...early, rule: early.block === NO_HEAD_REASON ? 'QC PASS has no head lines' : 'no clean QC PASS this run' }
   const where = branchOf(text)
   if (ruling === undefined || where === undefined || checkoutRelativeRef(where.branch) || checkoutRelativeRef(where.base)) return undefined
-  const cwd = await $.session.cwd()
+  const cwd = await repoCwd($)
   const head = await headOf($, cwd, where.branch)
   if (head === undefined || head === ruling.head) return undefined
   const moved = headVerdict(plan, ruling, head, await patchOf($, cwd, where.base, where.branch))
@@ -2663,6 +2753,7 @@ export function registerGates(on: On): void {
     state.stopped.clear()
     state.root = undefined
     state.rootSession = undefined
+    clearRepoCaches()
     return next(e)
   })
 
@@ -2976,7 +3067,7 @@ export function registerGates(on: On): void {
       const sdkRoute = await safely($, 'sdk reply guard', async () => {
         if (!startsClaudeSession(command)) return false
         const cwd = (await safely($, 'sdk reply guard cwd', async () => $.session.cwd())) ?? '.'
-        if (!(await clientItemOpen($, commandDirs(command, cwd)))) return false
+        if (!(await clientItemOpen($, [...commandDirs(command, cwd), ...(await workspaceRepoDirs($))]))) return false
         await logRule($, 'sdk reply guard refused a Bash call: it starts a claude session or the Agent SDK while a client item is open')
         return true
       })
@@ -3110,7 +3201,7 @@ export function registerGates(on: On): void {
       const target = typeof input.file_path === 'string' ? input.file_path : typeof input.notebook_path === 'string' ? input.notebook_path : undefined
       const abs = target === undefined ? undefined : absPath(cwd, target)
       const dirs = abs === undefined ? [cwd] : [cwd, abs.replace(/[\\/][^\\/]*$/, '')]
-      if (!(await clientItemOpen($, dirs))) return false
+      if (!(await clientItemOpen($, [...dirs, ...(await workspaceRepoDirs($))]))) return false
       if (abs !== undefined) {
         let current = ''
         try {
@@ -3126,7 +3217,7 @@ export function registerGates(on: On): void {
     if (sdkWrite === true) return refuse($, state, refusalsLogged, e, { deny: pattern === 'sdk' ? SDK_WRITE_REFUSAL : RESUME_WRITE_REFUSAL })
     if (e.agentId !== undefined) return next(e)
     const verdict = await safely($, 'main-edit gate', async () => {
-      const listed = await $.process.run(['git', 'worktree', 'list', '--porcelain'], { cwd: await $.session.cwd(), timeoutMs: 15_000 })
+      const listed = await $.process.run(['git', 'worktree', 'list', '--porcelain'], { cwd: await repoCwd($), timeoutMs: 15_000 })
       if (listed.exitCode !== 0) return undefined
       const worktreeRoots = worktreeRootsOf(listed.stdout)
       if (worktreeRoots.length === 0) return undefined
@@ -3286,6 +3377,21 @@ export function registerGates(on: On): void {
     return result
   }).catch(failOpen)
 
+  // A workspace session (session-dir.ts) has no repo at its cwd, so a crew's `isolation: "worktree"` would find none. When the
+  // event's cwd is not in git and the session picked a repo, the event goes on with the picked repo as its cwd, so the
+  // worktrees plugin, or Claude Code's own default, makes the worktree there. Every other event goes on unchanged.
+  on('classic.WorktreeCreate', async ($, e, next) => {
+    const ev = e as unknown as { cwd?: unknown }
+    const to = await safely($, 'workspace worktree', async () => {
+      if (typeof ev.cwd !== 'string' || ev.cwd === '' || (await cwdCommonOf($, ev.cwd)) !== undefined) return undefined
+      const found = await sessionRepo($)
+      return found?.via === 'workspace' ? found.repo : undefined
+    })
+    if (to === undefined) return next(e)
+    await safely($, 'workspace worktree log', async () => $.ui.log(`ankur: worktree for a workspace session goes to ${to}`, { to: 'debug' }))
+    return next({ ...e, cwd: to } as typeof e)
+  }).catch(failOpen)
+
   // the main session learns the worktree brief rule (every source, with or without an ankur dir) and where this session's
   // ankur files live, and, on a start that loads its agents afresh, records when, in session-start.json; both name the
   // folder of the event's own session id
@@ -3305,6 +3411,8 @@ export function registerGates(on: On): void {
       })
     }
     const notes = dir === undefined ? [SHELL_RULES_NOTE] : [SHELL_RULES_NOTE, `${DIR_NOTE} ${dir}`]
+    const workspace = await safely($, 'workspace note', () => workspaceNoteOf($, sid))
+    if (workspace !== undefined) notes.push(workspace)
     return { ...result, additionalContext: [...(result.additionalContext ?? []), ...notes] }
   }).catch(failOpen)
 

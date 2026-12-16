@@ -11,7 +11,7 @@ The person who ran `/ankur:retro` is the client.
 
 ## 1. Find the dir and run the script
 
-The session's ankur dir is `<repo>/.git/ankur/<session id>/`. Use the current session's, or the one the client names. Resolve `<repo>` with `git rev-parse --git-common-dir`, which also works from a worktree.
+The session's ankur dir is `<repo>/.git/ankur/<session id>/`. Use the current session's, or the one the client names. Resolve `<repo>` with `git rev-parse --git-common-dir`, which also works from a worktree. In a workspace (a session folder that is not a git repo), `<repo>` is the repo the session picked: `node <plugin>/bin/factory.ts workspace --show --dir <the [ankur] dir: note's path>` prints it and its ankur dir.
 
 Find the CLI: `${CLAUDE_PLUGIN_ROOT}/retro/cli.ts` when that variable is set, else `retro/cli.ts` two directories above this skill's own folder. Then run:
 

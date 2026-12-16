@@ -8,7 +8,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statS
 import path from 'node:path'
 import { budgetVerdict } from './cost.ts'
 import { escalate } from './inbox.ts'
-import { configOf, flat, git, isObj, listOf, need, readJson, readText, refuse, sharedDir, str, usage } from './core.ts'
+import { runConfigOf, flat, git, isObj, listOf, need, readJson, readText, refuse, sharedDir, str, usage } from './core.ts'
 import { createExclusive, withLock, writeJsonAtomic } from './lock.ts'
 import { readEnv } from './names.ts'
 import { transcriptsOf } from './transcripts.ts'
@@ -163,7 +163,7 @@ let lastStamp = 0
 function intake(f: Flags): Obj {
   const repo = repoOf(f)
   const dir = dirOf(f, false)
-  const cfg = isObj(configOf(repo).intake) ? configOf(repo).intake : {}
+  const cfg = isObj(runConfigOf(repo).intake) ? runConfigOf(repo).intake : {}
   let sources = listOf(f, 'source')
   for (const s of sources) if (s !== 'md' && s !== 'gh') throw usage(`unknown --source ${s}`)
   if (sources.length === 0) sources = Array.isArray(cfg.sources) && cfg.sources.length > 0 ? cfg.sources.map(String) : ['md']
@@ -264,7 +264,7 @@ function queueNext(f: Flags): Obj {
   const repo = repoOf(f)
   const dir = dirOf(f, true) as string
   const session = sessionOf(dir)
-  const cfg = isObj(configOf(repo).intake) ? configOf(repo).intake : {}
+  const cfg = isObj(runConfigOf(repo).intake) ? runConfigOf(repo).intake : {}
   const ttl = typeof cfg.claimTtlHours === 'number' && cfg.claimTtlHours > 0 ? cfg.claimTtlHours : 24
   const verdict = budgetVerdict(dir, repo, null, null)
   if (verdict.held) {

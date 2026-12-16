@@ -2,7 +2,7 @@
 // from bin/factory/resources.ts (0.32.0 item 8). Never imports factory.ts, whose top-level await would make an import cycle.
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { CliError, configOf, isObj, need, parseLabel, refuse, str, usage } from '../core.ts'
+import { CliError, runConfigOf, isObj, need, parseLabel, refuse, str, usage } from '../core.ts'
 import type { Flags, Obj } from '../core.ts'
 import { StoreBusy } from '../lock.ts'
 import { admits, minFreeMB, sample } from '../../resources/index.ts'
@@ -35,7 +35,7 @@ function holdOf(dir: string, repo: string, plan: Obj, slug: string, command: str
   const sid = path.basename(dir)
   const ids = blockingFor(repo, sid, slug)
   if (ids.length > 0) return { admitted: false, ...base, awaiting: true, why: `awaiting client: ${ids.join(', ')}` }
-  if (!isObj(configOf(repo).budget)) return undefined
+  if (!isObj(runConfigOf(repo).budget)) return undefined
   const v = budgetVerdict(dir, repo, plan, slug)
   if (!v.held) return undefined
   // one event per hold: a repeat admit under the same crew, scope and limit writes none (a raised limit is a new hold)

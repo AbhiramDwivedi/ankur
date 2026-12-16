@@ -2,7 +2,7 @@
 
 The factory floor shows an ankur run inside Claude Code: a band above the prompt, and a pane you open with `/floor`. Tests cover its logic. These steps cover what a test cannot: the real app on your machine. Run them on each system you use (Linux, macOS, Windows) and on each surface (the terminal, the desktop app, and the Claude app over remote control).
 
-The floor only reads. It never writes to a run folder or to your inbox, and it never sends anything to your session. An action in the Your move tab puts a line in your prompt box; only your own Enter sends it. Steps 1 to 8 and 22 to 27 change nothing. Steps 9 and 15 to 21 fill your prompt box. Steps 16 and 17 end with you pressing Enter, which decides a real inbox item: pick an item you mean to decide.
+The floor only reads. It never writes to a run folder or to your inbox, and it never sends anything to your session. An action in the Your move tab puts a line in your prompt box; only your own Enter sends it. Steps 1 to 8 and 22 to 33 change nothing. Steps 9 and 15 to 21 fill your prompt box. Steps 16 and 17 end with you pressing Enter, which decides a real inbox item: pick an item you mean to decide.
 
 A crew that changes the floor is also checked by the engine, not only by hand: `factory.ts floor-captures --dir <ankur dir> --slug <slug>` opens `/floor` on the run's own data in a fresh `claude` inside tmux at 80x24, 120x40 and 200x50, and writes the three captures and a record under `<ankur dir>/captures/<slug>/`. `land` and `finish` refuse a QC PASS for such a crew unless the record names its head, the three widths and the run dir, and the QC report lists each capture under `## Live captures read`. Capture needs tmux (Linux, macOS, WSL); the gate itself runs everywhere.
 
@@ -52,7 +52,7 @@ The floor starts only in sessions the engine marks interactive (a person at the 
 14. In the Claude desktop app, open a session in this repository with the ankur plugin installed.
     You should see: the band above the prompt, and `/floor` opens the pane.
 
-15. Start a session in a repository whose own run for that session has finished (or has no plan yet), and approve a plan for a second run in another session of the same repository.
+15. Start a session in a repository whose own run for that session has finished (or that has not started a run), and approve a plan for a second run in another session of the same repository.
     You should see: within 6 seconds the band shows `live run` and the second run's goal and counts, with `finished <date>` for your own run, and `/floor` says `your run finished <date>`. It never shows `all N merged` for the finished run. When no other run is live, the band reads `last run finished <date>`. A run that was last written over 24 hours ago is not followed, and `/floor <run dir>` stays on the run you typed.
     To see the pane inline above the prompt rather than docked, start Claude Code with `CLAUDE_CODE_NO_FLICKER=0`, the main-screen switch. Your `"tui": "fullscreen"` setting docks the pane beside the transcript, at about 45% of the terminal width.
     The `floor-captures` command takes the three docked captures the land and finish gate needs, and three more that the gate does not ask for: `inline-120.txt` and `inline-200.txt`, taken with `CLAUDE_CODE_NO_FLICKER=0` (the main screen) at 120 and 200 columns, and `session-120.txt`, taken from a fresh session whose own ankur folder holds a finished run while a second folder holds a live run. Each capture of every layout must show the close mark `✕`; one that does not is skipped, left out of `record.json` and the files, named under `skipped`, and makes the command report not ok. In `session-120.txt` you should see the live run's goal on the band and in `/floor`, `finished <date>` in both, and no `all N merged` line.
@@ -162,3 +162,8 @@ The widths and heights above come from captures of the c72 test fixture (17 crew
     You should see: the half-block garden, and in the debug log a line naming tmux's `allow-passthrough` and `focus-events`.
 
 The hotkeys (`0 1 2 3 4 5 h c y d a g f j k`) work once the pane has focus: click it first.
+
+## A run before its plan
+
+33. In a repository with no `.claude/ankur.json`, start `/ankur:run` with a goal. While it takes the client brief, leave a question card unanswered and look above the prompt, then type `/floor`. Answer the questions and watch again while the design engineer writes the architecture doc and while the plan is drafted.
+    You should see: from the first question on, a band with the goal, `taking the client brief` and `2 questions for you` (the count of the card's questions), and on the Garden and Crews tabs `Setting up: taking the client brief, <time> in` and `Waiting on you: 2 questions asked at <hh:mm>`. While the architecture doc is written the stage reads `writing the architecture doc` with `1 agent working`, and the tabs name `design engineer (<model>)` with what it is doing and since when. While the plan is drafted it reads `drafting the plan` with `ankur plan: <what it does>`. Once the plan is written the band reads `plan ready for your approval` and the Crews tab shows the setup above the planned crews. No step shows `No ankur run`.

@@ -122,6 +122,46 @@ export function commonDir(repo: string): string {
   commonDirCache.set(repo, dir)
   return dir
 }
-// S: where state shared by every session of the repo lives.
-export const runDirOf = (repo: string): string => flat(resolveRunDir(commonDir(repo)))
+// S: where state shared by every session of the repo lives. A crew of a workspace run can work in another repo than the run's own
+//; its factory commands get --repo <that repo> and --dir <the run dir>, and bindRunHome maps that repo's common dir to
+// the run's ankur root, so the inbox, ledger, budget and every other shared file stay with the run. A repo never bound keeps its own.
+const runHomes = new Map<string, { root: string; home?: string }>()
+const realOr = (p: string): string => {
+  try {
+    return flat(nodeFs.realpathSync.native(p))
+  } catch {
+    return flat(p)
+  }
+}
+// Binds crew repo `repo` to the run whose ankur root (<home common dir>/ankur) is `ankurRoot`; `home` is the run's home repo, when known.
+export function bindRunHome(repo: string, ankurRoot: string, home?: string): void {
+  runHomes.set(commonDir(repo), home === undefined ? { root: realOr(ankurRoot) } : { root: realOr(ankurRoot), home: flat(home) })
+}
+// true when `repo` is a crew repo bound to another repo's run in this process
+export const boundToOtherRun = (repo: string): boolean => {
+  try {
+    const bound = runHomes.get(commonDir(repo))
+    return bound !== undefined && bound.root !== realOr(ownRunDirOf(repo))
+  } catch {
+    return false
+  }
+}
+export const ownRunDirOf = (repo: string): string => flat(resolveRunDir(commonDir(repo)))
+export const runDirOf = (repo: string): string => runHomes.get(commonDir(repo))?.root ?? ownRunDirOf(repo)
+// The home repo of the run `repo` is bound to: the one recorded at binding, else the main checkout of the git common dir that holds
+// the run's ankur root. undefined for a repo bound to no other run.
+export function runHomeOf(repo: string): string | undefined {
+  if (!boundToOtherRun(repo)) return undefined
+  const bound = runHomes.get(commonDir(repo))
+  if (bound === undefined) return undefined
+  if (bound.home !== undefined) return bound.home
+  const r = git(path.dirname(bound.root), ['worktree', 'list', '--porcelain'])
+  const line = r.status === 0 ? r.out.split('\n').find((l) => l.startsWith('worktree ')) : undefined
+  if (line === undefined) return undefined
+  bound.home = flat(line.slice('worktree '.length))
+  return bound.home
+}
+// Config that belongs to the whole run, not to one crew's repo (budget, pricing, notify, intake): the home repo's ankur.json, also
+// when `repo` is a crew repo of a workspace run. A crew repo's own ankur.json still sets its target, gates and checks.
+export const runConfigOf = (repo: string): Obj => configOf(runHomeOf(repo) ?? repo)
 export const sharedDir = (repo: string): string => `${runDirOf(repo)}/shared`

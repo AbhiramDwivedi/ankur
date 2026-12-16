@@ -23,6 +23,7 @@ import { appendDecision } from './log.ts'
 import { rolesWithTypes, scriptPathAuto } from './roles.ts'
 import { contractOf, contractTextOf, goalSections, qcJudges } from './goal-file.ts'
 import { uxSaysOff } from './start.ts'
+import { crewRepoSpecError, resolveCrewRepo, runWorkspaceOf } from './crew-repo.ts'
 
 export function cmdSettings(f: Flags): Obj {
   return settingsFor(f, repoOf(f))
@@ -280,6 +281,7 @@ export function cmdPlanCheck(f: Flags): Obj {
   const contractWarnings: string[] = []
   const crews: Obj[] = plan.crews.filter(isObj)
   const name = (c: Obj): string => (typeof c.slug === 'string' ? c.slug : '?')
+  const crewRepoUnchecked: string[] = []
   // contract-025 section 2: a crew's workType is version 4 only and checked against the profiles of the repo's config (the built-ins with no repo)
   const unattended = existsSync(`${dirOf(f)}/unattended.json`)
   let repoCfg: Obj = {}
@@ -394,6 +396,21 @@ export function cmdPlanCheck(f: Flags): Obj {
         else if (judged && fromGoal === null && fromPlan === undefined) contractWarnings.push(`${s}: no contract yet: plan.json has no contract lines and the goal file is not written; the design engineer gives every crew QC judges its contract lines, and start refuses the crew without a ## Contract section`)
       }
     }
+    // a crew in another repo of the workspace names it; it runs only as a Workflow crew, so never solo or lean (direct)
+    // A designer checks its draft from a scratch dir that is no run's, so it names the workspace with --workspace; with neither,
+    // only the value itself is checked and a warning says the folder was not.
+    if (Object.hasOwn(c, 'repo')) {
+      const bad = crewRepoSpecError(c.repo)
+      const ws = str(f, 'workspace')
+      if (bad !== undefined) errors.push(`${s}: ${bad}`)
+      else if (c.process === 'solo' || c.process === 'lean') errors.push(`${s}: process ${c.process} runs direct in the session's own checkout; a crew that names a repo needs process full`)
+      else if (repoDir === undefined) errors.push(`${s}: repo needs --repo, the run's own repo, to be checked`)
+      else if (ws === undefined && runWorkspaceOf(dirOf(f)) === undefined) crewRepoUnchecked.push(name(c))
+      else {
+        const where = resolveCrewRepo(dirOf(f), repoDir, c.repo, { ...(ws === undefined ? {} : { workspace: ws }), bind: false })
+        if ('error' in where) errors.push(`${s}: ${where.error}`)
+      }
+    }
     if (plan.approvedAt === null && c.status !== 'planned') errors.push(`${s}: status must be planned on an unapproved plan, not ${JSON.stringify(c.status)}`)
   }
   // Crews may share files. Two crews' owns may overlap, in one stage or across goals, and no crew of a stage has to own a
@@ -401,6 +418,7 @@ export function cmdPlanCheck(f: Flags): Obj {
   for (const e of profiles.errors) addOnce(e)
   if (errors.length > 0) throw refuse({ ok: false, errors })
   const warnings = stageWarnings(dirOf(f), crews)
+  if (crewRepoUnchecked.length > 0) warnings.push(`crews ${crewRepoUnchecked.join(', ')} name a repo, but this dir is no workspace run's and no --workspace was given, so those repos were not looked at; run plan-check --workspace <folder> to check them`)
   warnings.push(...contractWarnings)
   warnings.push(...sharedFileWarnings(dirOf(f), crews))
   // a bare-directory owns entry (`dir/`) is read as `dir/**` by owns-check and the stage split; say so, so a plan that meant it is explicit
@@ -415,10 +433,18 @@ export function cmdPlanCheck(f: Flags): Obj {
   for (const [g, gc] of byGoal) {
     if (gc.length < 3) continue
     const owners = new Map<string, Set<string>>()
-    for (const c of gc) for (const o of Array.isArray(c.owns) ? c.owns : []) if (typeof o === 'string' && !/[*?[\]{}]/.test(o) && !o.endsWith('/')) owners.set(o, (owners.get(o) ?? new Set()).add(name(c)))
+    for (const c of gc) for (const o of Array.isArray(c.owns) ? c.owns : []) if (typeof o === 'string' && !/[*?[\]{}]/.test(o) && !o.endsWith('/')) owners.set(ownKey(c, o), (owners.get(ownKey(c, o)) ?? new Set()).add(name(c)))
     for (const [p, s] of owners) if (s.size * 2 > gc.length) warnings.push(`hotspot: ${p} is owned by ${s.size} of ${gc.length} crews${g === RUN_GOAL ? '' : ` of goal ${g}`}; propose a refactor goal first or one crew that owns it instead of serial merges`)
   }
   return { ok: true, unproved: crews.filter((c) => c.acceptanceTestProved === false).map(name), warnings }
+}
+
+// An owns entry as one file of the workspace: crews in different repos never share a file, so a crew's `repo` prefixes it.
+// The repo part is spelled one way (forward slashes, no trailing slash, case folded on Windows), so `a\\b` and `a/b/` are one repo.
+const ownKey = (c: Obj, o: string): string => {
+  if (typeof c.repo !== 'string' || c.repo === '') return o
+  const r = c.repo.replace(/\\/g, '/').replace(/\/+$/, '')
+  return `${process.platform === 'win32' ? r.toLowerCase() : r}/${o}`
 }
 
 // A file two crews of one stage list in owns (identical literal entries only) needs an `Owner of <file>: <crew>` line in the goal's
@@ -439,7 +465,7 @@ function sharedFileWarnings(dir: string, crews: Obj[]): string[] {
     const files = groups.get(key) ?? new Map<string, string[]>()
     for (const o of new Set(Array.isArray(c.owns) ? c.owns : [])) {
       if (typeof o !== 'string' || /[*?[\]{}]/.test(o) || o.endsWith('/')) continue
-      files.set(o, [...(files.get(o) ?? []), typeof c.slug === 'string' ? c.slug : '?'])
+      files.set(ownKey(c, o), [...(files.get(ownKey(c, o)) ?? []), typeof c.slug === 'string' ? c.slug : '?'])
     }
     groups.set(key, files)
   }

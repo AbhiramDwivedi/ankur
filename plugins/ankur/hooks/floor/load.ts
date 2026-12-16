@@ -7,6 +7,7 @@ import { RUN_MARKERS } from '../../bin/names-pure.ts'
 import { renderMermaidAscii, type AsciiRenderOptions } from './vendor/zombie-mermaid.js'
 import { agentLabel, agentRole, agentWords, isAgentId, TEXT, withoutGoalId } from './text.ts'
 import { GLYPH } from './style.ts'
+import { parseWorkspacePick, pickMatchesCwd, workspacePickPath } from '../session-dir.ts'
 import type { AdrView, CostSummary, CrewView, DecisionView, DiagramView, FloorView, NeedView, SetupView } from './types.ts'
 
 // The slice of $.fs the loader uses; the hook hands it `$.fs`.
@@ -84,6 +85,20 @@ export async function gitCommonDir(fs: Fs, repo: string): Promise<string | null>
     // no commondir: a submodule's gitdir is its own common dir
   }
   return gitdir
+}
+
+// The repo the floor reads runs from: the session cwd when it is a git checkout, else the repo a workspace session picked
+// (hooks/session-dir.ts), else the cwd as it is (which then shows no run). A pick that cannot be read counts as none.
+export async function floorRepo(fs: Fs, cwd: string, home: string | undefined, sessionId: string | undefined): Promise<string> {
+  if ((await gitCommonDir(fs, cwd)) !== null) return cwd
+  if (home === undefined || home === '' || sessionId === undefined || sessionId === '') return cwd
+  try {
+    const pick = parseWorkspacePick(await text(fs, workspacePickPath(home, sessionId)))
+    if (pick !== undefined && pickMatchesCwd(pick, cwd)) return pick.repo
+  } catch {
+    // no pick yet
+  }
+  return cwd
 }
 
 // UTF-8 byte length of a JS string, to turn the consumed part of a text read back into a byte offset.
@@ -452,8 +467,6 @@ export function fitDiagram(g: DiagramView, columns: number): DiagramFit {
 // A run is finished by the one rule bin/run-end.ts holds (the retro counts with it too), read from the plan as parsed.
 const isFinished = (r: RunState): boolean => runFinished(r.rawPlan)
 
-// The run dir to show: the session's own <git common dir>/ankur/<session> when it has a plan.json, else the newest run dir
-// under <git common dir>/ankur that has a plan.json.
 // Whether a session folder is a run: it holds one of RUN_MARKERS. Every session gets a folder, so one with none of them never started a
 // run. A run before its plan holds the decision log /ankur:run opens first, or the client brief.
 export async function isRunDir(fs: Fs, dir: string): Promise<boolean> {
@@ -569,6 +582,8 @@ async function shownRun(fs: Fs, dir: string, now: number): Promise<boolean> {
   return t > 0 && now - t <= LIVE_MS
 }
 
+// The run dir to show: the session's own <git common dir>/ankur/<session> when it is shown (a plan.json, or run markers with activity
+// in the last LIVE_MS), else the newest shown run dir under <git common dir>/ankur.
 export async function newestRunDir(fs: Fs, repo: string, sessionId?: string, now = Date.now()): Promise<string | null> {
   const common = await gitCommonDir(fs, repo)
   if (common === null) return null

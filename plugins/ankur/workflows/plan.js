@@ -152,7 +152,7 @@ function poPrompt(judge, a) {
 }
 
 // What a revision must not change: the verdict lines of plan.md (`<module>: extend|change (...)`) and the crews of plan.json
-// (slug, verdict, owns and modules), each as one comparable string. A plan.json that does not parse gives no crews.
+// (slug, verdict, owns, modules and, for a crew in another repo, repo), each as one comparable string. A plan.json that does not parse gives no crews.
 const listOf = (v) => (Array.isArray(v) ? v : v === undefined || v === null ? [] : [v]).map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).sort()
 function shapeOf(plan) {
   const verdicts = linesOf(plan.planMd, /^[-*\s]*`?[^:|`]+`?\s*:\s*(extend|change)\b/i)
@@ -161,7 +161,7 @@ function shapeOf(plan) {
   let crews = []
   try {
     const j = JSON.parse(plan.planJson)
-    crews = (Array.isArray(j.crews) ? j.crews : []).map((c) => `${c && c.slug}:${c && c.verdict}:${JSON.stringify(listOf(c && c.owns))}:${JSON.stringify(listOf(c && c.modules))}`).sort()
+    crews = (Array.isArray(j.crews) ? j.crews : []).map((c) => `${c && c.slug}:${c && c.verdict}:${JSON.stringify(listOf(c && c.owns))}:${JSON.stringify(listOf(c && c.modules))}${c && typeof c.repo === 'string' ? `:${c.repo}` : ''}`).sort()
   } catch {}
   return { verdicts: verdicts.join('\n'), crews: crews.join('\n') }
 }

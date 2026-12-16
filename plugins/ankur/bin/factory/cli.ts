@@ -8,6 +8,7 @@ import { existsSync } from 'node:fs'
 import { CREW_NAME_PREFIXES } from '../names.ts'
 import { flat, need, str, usage } from '../core.ts'
 import type { Flags } from '../core.ts'
+import { bindFromFlags } from './crew-repo.ts'
 
 export const PLUGIN = path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.url)))).replace(/\\/g, '/')
 // The CLI file itself, which heavy and gates run again as a child process.
@@ -27,6 +28,8 @@ export function parseFlags(argv: string[]): Flags {
     const old = flags[key]
     flags[key] = old === undefined ? value : [...(Array.isArray(old) ? old : [String(old)]), String(value)]
   }
+  // a crew in another repo of a workspace run: its --repo shares the run's store
+  bindFromFlags(flags)
   return flags
 }
 // Runs git in `cwd` and returns status, trimmed stdout and stderr.

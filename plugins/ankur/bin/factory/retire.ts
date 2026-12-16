@@ -144,6 +144,22 @@ export function retireBranch(x: RetireCtx, branch: string, o: { crew: string; ru
   appendEvent(x.dir, { event: 'retire', crew: o.crew, agent: branch, run: o.run, branch, worktree: o.worktree, reason: why, archive })
   return undefined
 }
+// The member checkouts of one crew in a crew repo of a workspace run (factory member-checkout): branches <crewBr>--<label>,
+// with their worktrees. A crew slug never holds `--`, so the prefix names this crew's alone. Returns what stayed.
+export function retireCheckouts(x: RetireCtx, crewBr: string, o: { crew: string; run: string; why: RetireWhy }): { path: string; branch: string; why: string }[] {
+  const left: { path: string; branch: string; why: string }[] = []
+  const prefix = `${crewBr}--`
+  const seen = new Set<string>()
+  for (const w of worktreesOf(x.repo)) {
+    if (w.branch === undefined || !w.branch.startsWith(prefix)) continue
+    seen.add(w.branch)
+    const kept = retireWorktree(x, w, o)
+    if (kept !== undefined) left.push({ path: w.path, branch: w.branch, why: kept })
+  }
+  const heads = run(x.repo, ['for-each-ref', '--format=%(refname:short)', `refs/heads/${prefix}*`])
+  for (const b of heads.status === 0 ? heads.out.split('\n') : []) if (b !== '' && !seen.has(b)) retireBranch(x, b, { ...o, worktree: null })
+  return left
+}
 // Drops archive refs whose commit is older than ARCHIVE_KEEP_MS.
 function pruneArchive(repo: string, now = Date.now()): void {
   const r = run(repo, ['for-each-ref', '--format=%(refname) %(committerdate:unix)', `${ARCHIVE_PREFIX}/`, `${OLD_ARCHIVE_PREFIX}/`])

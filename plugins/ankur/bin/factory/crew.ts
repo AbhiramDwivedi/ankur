@@ -15,12 +15,16 @@ import { baseOf, crewBranch, crewWorktree, dirOf, gitOrFail, repoOf, run } from 
 import { loadPlan, patchPlan, savePlan } from './plan-file.ts'
 import { docKeysOf, knowledgeCfgOf, settingsOf } from './settings.ts'
 import { appendDecision } from './log.ts'
+import { crewRepoOf } from './crew-repo.ts'
+import { excludeScratch, retireCheckouts, worktreesOf } from './retire.ts'
+import { safeName } from '../../hooks/session-dir.ts'
 
 // The existing crew worktree for --slug, and the repo and target it belongs to.
 function crewCtx(f: Flags): { dir: string; repo: string; slug: string; wt: string; target: string } {
   const dir = dirOf(f)
   const slug = need(f, 'slug')
-  const repo = repoOf(f)
+  // the repo the crew works in: the run's own, or the crew's `repo` in the workspace
+  const repo = crewRepoOf(dir, repoOf(f), slug).repo
   const wt = crewWorktree(repo, slug)
   if (!existsSync(wt)) throw usage(`no crew worktree for ${slug} at ${wt}`)
   return { dir, repo, slug, wt, target: settingsOf(repo, dir).target }
@@ -113,11 +117,56 @@ export function cmdIntegrate(f: Flags): Obj {
   }
   return mergeIn(c.wt, ['--no-ff', branch])
 }
+// `member-checkout --dir D --repo R --slug S --label L`: the checkout a member of crew S works in when the crew's code is in
+// another repo of the workspace, where a Claude Code worktree (which forks from the session checkout) can't go. It is
+// <crew repo>/.claude/worktrees/<crew branch>--<L> on a branch of that name, made from the crew branch; one already there is reused
+// and gets the crew branch merged in. finish's merge removes it once its branch is in the crew branch, as for any member worktree.
+export function cmdMemberCheckout(f: Flags): Obj {
+  const dir = dirOf(f)
+  const slug = need(f, 'slug')
+  const label = need(f, 'label')
+  if (safeName(label) !== label || label.includes('--')) throw usage(`bad --label: ${label}`)
+  const repo = crewRepoOf(dir, repoOf(f), slug).repo
+  const crewBr = crewBranch(repo, slug)
+  if (run(repo, ['show-ref', '--verify', '--quiet', `refs/heads/${crewBr}`]).status !== 0) throw refuse({ ok: false, slug, why: `no crew branch ${crewBr} in ${repo}: start the crew first` })
+  const branch = `${crewBr}--${label}`
+  const wt = `${repo}/.claude/worktrees/${branch}`
+  excludeScratch(repo)
+  const listed = run(repo, ['worktree', 'list', '--porcelain']).out.split('\n\n').find((b) => b.split('\n').some((l) => l === `branch refs/heads/${branch}`))
+  if (listed !== undefined) {
+    const at = (listed.split('\n').find((l) => l.startsWith('worktree ')) ?? '').slice('worktree '.length)
+    if (path.resolve(at) !== path.resolve(wt) && !(existsSync(at) && existsSync(wt) && statSync(at).ino === statSync(wt).ino)) throw refuse({ ok: false, slug, why: `branch ${branch} is checked out at ${at}, not ${wt}` })
+    if (!existsSync(wt)) throw refuse({ ok: false, slug, why: `the checkout ${wt} is registered but gone: run git -C ${repo} worktree prune` })
+    // an earlier member left changes it never committed: whose they are is unknown, so the checkout is not handed on
+    const dirty = run(wt, ['status', '--porcelain', '--untracked-files=no']).out.split('\n').filter(Boolean)
+    if (dirty.length > 0) throw refuse({ ok: false, slug, why: `the checkout ${wt} has uncommitted changes`, dirty: dirty.slice(0, 20) })
+    const m = run(wt, ['-c', 'rerere.enabled=false', 'merge', '--no-edit', crewBr])
+    if (m.status !== 0) {
+      const conflicts = run(wt, ['diff', '--name-only', '--diff-filter=U']).out.split('\n').filter(Boolean)
+      run(wt, ['merge', '--abort'])
+      throw refuse({ ok: false, slug, why: `merging ${crewBr} into ${branch} failed`, conflicts })
+    }
+    return { ok: true, path: wt, branch, crewBranch: crewBr, repo, reused: true, head: gitOrFail(wt, ['rev-parse', 'HEAD']) }
+  }
+  if (existsSync(wt)) throw refuse({ ok: false, slug, why: `${wt} exists but is no checkout of ${branch}` })
+  const hasBranch = run(repo, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`]).status === 0
+  const add = run(repo, hasBranch ? ['worktree', 'add', wt, branch] : ['worktree', 'add', '-b', branch, wt, crewBr])
+  if (add.status !== 0) throw refuse({ ok: false, slug, why: `git worktree add failed: ${add.err || add.out}` })
+  if (hasBranch) {
+    const m = run(wt, ['-c', 'rerere.enabled=false', 'merge', '--no-edit', crewBr])
+    if (m.status !== 0) {
+      run(wt, ['merge', '--abort'])
+      throw refuse({ ok: false, slug, why: `merging ${crewBr} into ${branch} failed` })
+    }
+  }
+  return { ok: true, path: wt, branch, crewBranch: crewBr, repo, reused: hasBranch, head: gitOrFail(wt, ['rev-parse', 'HEAD']) }
+}
+
 // Sets a crew merged when ankur-<slug> is an ancestor of the target; refuses and changes nothing otherwise.
 export function cmdMarkMerged(f: Flags): Obj {
   const dir = dirOf(f)
   const slug = need(f, 'slug')
-  const repo = repoOf(f)
+  const repo = crewRepoOf(dir, repoOf(f), slug).repo
   const plan = loadPlan(dir)
   const crew = plan.crews.find((x: Obj) => isObj(x) && x.slug === slug)
   if (crew === undefined) throw usage(`no crew ${slug} in the plan`)
@@ -144,7 +193,14 @@ export function cmdMarkMerged(f: Flags): Obj {
   const marked = patchPlan(dir, (p) => { const e = p.crews.find((x: Obj) => isObj(x) && x.slug === slug); if (e !== undefined) e.status = 'merged' })
   appendDecision(dir, `${slug} marked merged | ${br} is an ancestor of ${target}`)
   closeIfRunEnded(repo, dir, marked)
-  return { ok: true, slug, status: 'merged' }
+  // the crew's member checkouts (a crew in another repo of the workspace) go with it, as on a land; a failure never undoes the mark
+  let leftCheckouts: { path: string; branch: string; why: string }[] = []
+  try {
+    leftCheckouts = retireCheckouts({ dir, repo, target, mainTop: worktreesOf(repo)[0]?.path ?? repo }, br, { crew: slug, run: 'mark-merged', why: 'merged' })
+  } catch (e) {
+    appendDecision(dir, `${slug} member checkouts not retired | ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`)
+  }
+  return { ok: true, slug, status: 'merged', ...(leftCheckouts.length > 0 ? { leftCheckouts } : {}) }
 }
 // Adds one glob to a crew's owns in plan.json under the plan lock, so the PM never hand-edits the plan, and logs a decision line.
 // Another crew may own the same files: the crews merge in turn.
