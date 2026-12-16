@@ -30,12 +30,14 @@ const CORE_COMMANDS: Record<string, Cmd> = {
   'migrate-names': async (f) => (await import('./factory/runs.ts')).cmdMigrateNames(f),
   'rule-quote': async (f) => (await import('./factory/rule-quote.ts')).cmdRuleQuote(f),
   'brief-rules': async (f) => (await import('./factory/brief-rules.ts')).cmdBriefRules(f),
+  'qc-round-brief': async (f) => (await import('./factory/brief-rules.ts')).cmdQcRoundBrief(f),
   'rules-index': async (f) => (await import('./factory/knowledge-cmds.ts')).cmdRulesIndex(f),
   stitch: async (f) => (await import('./factory/knowledge-cmds.ts')).cmdStitch(f),
   consolidate: async (f) => (await import('./factory/consolidate.ts')).cmdConsolidate(f),
   'knowledge-commit': async (f) => (await import('./factory/decisions.ts')).cmdKnowledgeCommit(f),
   'crew-learned': async (f) => (await import('./factory/decisions.ts')).cmdCrewLearned(f),
   'crew-follow-ups': async (f) => (await import('./factory/decisions.ts')).cmdCrewFollowUps(f),
+  'crew-judged': async (f) => (await import('./factory/decisions.ts')).cmdCrewJudged(f),
   decisions: async (f) => (await import('./factory/decisions.ts')).cmdDecisions(f),
   'product-calls': async (f) => (await import('./factory/decisions.ts')).cmdProductCalls(f),
   settings: async (f) => (await import('./factory/plan.ts')).cmdSettings(f),
@@ -204,8 +206,8 @@ if (isMain) {
     if (admitted) body.admittedFirst = admitted
     // persona-install refuses with one stderr line too (ankur:init shows it), besides the JSON line every command prints
     if (argv[0] === 'persona-install' && code !== 0) process.stderr.write(`persona-install: ${typeof body.error === 'string' ? body.error : JSON.stringify(body)}\n`.replace(/\n(?=.)/g, ' '))
-    // brief-rules prints its block as plain text, to paste into a brief; its refusals stay JSON
-    if (argv[0] === 'brief-rules' && code === 0 && typeof body.text === 'string') process.stdout.write(body.text)
+    // brief-rules and qc-round-brief print their block as plain text, to paste into a brief; their refusals stay JSON
+    if ((argv[0] === 'brief-rules' || argv[0] === 'qc-round-brief') && code === 0 && typeof body.text === 'string') process.stdout.write(body.text)
     else process.stdout.write(JSON.stringify(body) + '\n' + (on ? statusLine(body) + '\n' : ''))
     process.exitCode = code
   }

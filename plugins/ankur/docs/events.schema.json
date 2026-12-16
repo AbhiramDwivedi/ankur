@@ -8,15 +8,36 @@
   "properties": {
     "v": { "description": "The line's shape. Goes up when a field is renamed or retyped.", "const": 1 },
     "ts": { "description": "The engine clock, as toISOString() gives it (UTC, Z).", "type": "string", "format": "date-time" },
-    "event": { "enum": ["spawn", "stall", "tag", "report", "allowance-spent", "fetch", "incomplete", "refusal", "sampler-error", "restart", "title", "retire", "stop", "crew-decision", "decision-reply", "decision-ack", "knowledge-commit", "knowledge", "escalate", "resolve", "notify-error", "budget-hold", "intake", "unattended", "ltc", "pm-crew", "flake", "heavy-collect"] },
+    "event": { "enum": ["spawn", "stall", "tag", "report", "allowance-spent", "fetch", "incomplete", "refusal", "sampler-error", "restart", "title", "retire", "stop", "crew-decision", "decision-reply", "decision-ack", "knowledge-commit", "knowledge", "escalate", "resolve", "notify-error", "budget-hold", "intake", "unattended", "ltc", "pm-crew", "flake", "heavy-collect", "main-work"] },
     "crew": { "description": "The crew's name: its project manager's spawn name, as reports/<crew>/ uses it.", "type": "string", "minLength": 1 },
     "agent": { "description": "The agent the event is about, by its spawn name, else its id. For spawn: the new agent (the caller is by); for stall: the idle agent; for tag: the project manager; for report: the reporting agent; for allowance-spent: the QC whose FAIL report spent the allowance.", "type": "string", "minLength": 1 }
   },
   "allOf": [
     {
-      "description": "Every event except the crew-level ones and the wave-2 kinds names its agent. Those (crew-decision, decision-reply, decision-ack, knowledge-commit, knowledge, escalate, resolve, notify-error, budget-hold, intake, unattended, ltc, pm-crew, flake and heavy-collect) are about a crew or the run, not an agent, and carry no agent field.",
-      "if": { "properties": { "event": { "not": { "enum": ["crew-decision", "decision-reply", "decision-ack", "knowledge-commit", "knowledge", "escalate", "resolve", "notify-error", "budget-hold", "intake", "unattended", "ltc", "pm-crew", "flake", "heavy-collect"] } } } },
+      "description": "Every event except the crew-level ones and the wave-2 kinds names its agent. Those (crew-decision, decision-reply, decision-ack, knowledge-commit, knowledge, escalate, resolve, notify-error, budget-hold, intake, unattended, ltc, pm-crew, flake, heavy-collect and main-work) are about a crew or the run, not an agent, and carry no agent field.",
+      "if": { "properties": { "event": { "not": { "enum": ["crew-decision", "decision-reply", "decision-ack", "knowledge-commit", "knowledge", "escalate", "resolve", "notify-error", "budget-hold", "intake", "unattended", "ltc", "pm-crew", "flake", "heavy-collect", "main-work"] } } } },
       "then": { "required": ["agent"] }
+    },
+    {
+      "if": { "properties": { "event": { "const": "main-work" } } },
+      "then": {
+        "description": "The main session's own work outside every crew, logged only once its session folder is a run (it holds decisions.md, brief.json or plan.json): how the floor shows a run before its plan. crew is always main. step skill: an ankur skill it ran. step agent: an ankur agent it started that no crew owns, with the call's own short description as title (never its prompt) and mode plan or amend for the plan's design engineer; agent-done: that agent ended, done, refused or failed. step ask: a question card it put to the client, with how many questions; ask-done: the card closed. step reset: a new main-session process started (startup or resume), so nothing an earlier one left open still runs or waits. An ankur Workflow (type workflow:<its meta name>, such as the plan draft) logs a start and no end; the floor counts it over once the plan file is written after it. call is the tool_use_id that pairs a start with its end.",
+        "oneOf": [
+          { "additionalProperties": false, "required": ["step", "skill"],
+            "properties": { "v": true, "ts": true, "event": true, "crew": { "const": "main" }, "step": { "const": "skill" }, "skill": { "type": "string", "pattern": "^ankur:[a-z][a-z0-9-]*$" } } },
+          { "additionalProperties": false, "required": ["step", "call", "type", "title", "model", "mode"],
+            "properties": { "v": true, "ts": true, "event": true, "crew": { "const": "main" }, "step": { "const": "agent" }, "call": { "type": "string", "minLength": 1 },
+              "type": { "type": "string", "minLength": 1 }, "title": { "type": ["string", "null"], "maxLength": 120 }, "model": { "type": ["string", "null"] }, "mode": { "enum": ["plan", "amend", null] } } },
+          { "additionalProperties": false, "required": ["step", "call", "outcome"],
+            "properties": { "v": true, "ts": true, "event": true, "crew": { "const": "main" }, "step": { "const": "agent-done" }, "call": { "type": "string", "minLength": 1 }, "outcome": { "enum": ["done", "refused", "failed"] } } },
+          { "additionalProperties": false, "required": ["step", "call", "questions"],
+            "properties": { "v": true, "ts": true, "event": true, "crew": { "const": "main" }, "step": { "const": "ask" }, "call": { "type": "string", "minLength": 1 }, "questions": { "type": "integer", "minimum": 0 } } },
+          { "additionalProperties": false, "required": ["step", "call"],
+            "properties": { "v": true, "ts": true, "event": true, "crew": { "const": "main" }, "step": { "const": "ask-done" }, "call": { "type": "string", "minLength": 1 } } },
+          { "additionalProperties": false, "required": ["step"],
+            "properties": { "v": true, "ts": true, "event": true, "crew": { "const": "main" }, "step": { "const": "reset" } } }
+        ]
+      }
     },
     {
       "if": { "properties": { "event": { "const": "heavy-collect" } } },

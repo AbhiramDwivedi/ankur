@@ -3,6 +3,7 @@ import { countsOf, timeline } from '../view.tsx'
 import type { FloorView } from '../types.ts'
 import { HOTKEY, TONE, WIDTH } from '../style.ts'
 import { TEXT, cutAtWord } from '../text.ts'
+import { setupOf, setupStage } from '../setup.ts'
 
 // Cells a string takes: one per character (code point), as the engine counts them.
 const cells = (s: string) => [...s].length
@@ -33,15 +34,20 @@ export function band(el: El, v: FloorView, onOpen: () => void, columns: number, 
   }
   const n = countsOf(v)
   const allMerged = n.total > 0 && n.merged === n.total
+  // a run whose plan is not approved yet (no crews, or only planned ones) says what its setup is doing, and a question card
+  // waiting on the client counts as a need
+  const pre = setupOf(v)
   const tail: { key: string; text: string; tone?: typeof TONE.attention; bold?: boolean }[] = [
-    ...(n.total === 0
-      ? [{ key: 'planning', text: TEXT.band.planning }]
+    ...(n.total === 0 || pre !== null
+      ? [{ key: 'planning', text: pre === null ? TEXT.band.planning : setupStage(pre) },
+          ...(pre !== null && pre.agents.length > 0 ? [{ key: 'running', text: TEXT.setup.agents(pre.agents.length) }] : [])]
       : [
           { key: 'timeline', text: timeline(v.crews) },
           ...(allMerged ? [{ key: 'merged', text: TEXT.band.allMerged(n.total) }] : [{ key: 'running', text: `${n.running} ${TEXT.running}` }]),
         ]),
     ...(n.stuck > 0 ? [{ key: 'stuck', text: `${n.stuck} ${TEXT.stuck}`, tone: TONE.attention, bold: true }] : []),
     ...(n.needs > 0 ? [{ key: 'need', text: `${n.needs} ${TEXT.needYou}`, tone: TONE.attention }] : []),
+    ...(pre?.asking != null ? [{ key: 'asking', text: TEXT.setup.askingShort(pre.asking.questions), tone: TONE.attention }] : []),
     // the run being shown is not this session's: its own run is over, and the band says when
     ...(v.own != null ? [{ key: 'own', text: TEXT.finished(v.own.finishedAt.slice(0, 10)) }] : []),
   ]

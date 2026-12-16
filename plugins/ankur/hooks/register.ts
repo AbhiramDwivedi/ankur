@@ -2,7 +2,7 @@ import type { AgentInfo, ClassicResult, EngineInterface, On, Register, Timer, To
 
 import { withAcceptanceTest } from '../bin/factory/goal-file.ts'
 import { parseLabel } from '../bin/label.ts'
-import { NEW, OLD, roleOf, runDirName } from '../bin/names-pure.ts'
+import { NEW, OLD, roleOf, RUN_MARKERS, runDirName } from '../bin/names-pure.ts'
 import { DIRECT_ROLES } from '../bin/roles-list.ts'
 import { amendPlan, goalLine, goalOf, RUN_GOAL } from './intake.ts'
 
@@ -191,6 +191,67 @@ export type AnkurEvent =
   | { event: typeof ALLOWANCE_SPENT_EVENT; crew: string; agent: string }
   | FetchEvent
   | RefusalEvent
+  | MainWorkEvent
+
+// The main session's own work outside every crew, logged only in a session folder that is a run (RUN_MARKERS): an ankur skill it
+// runs (init, brief), an ankur agent it starts that no crew owns (the architecture writer, the plan's design engineer, a checking
+// engineer) and when it ends, and a question card it puts to the client and when the card closes. It is how the floor shows a run
+// before its plan exists. `call` pairs a start with its end. `title` is the call's own short description, never its prompt (P8).
+export const MAIN_WORK_EVENT = 'main-work'
+export type MainWorkEvent =
+  | { event: typeof MAIN_WORK_EVENT; crew: typeof MAIN; step: 'skill'; skill: string }
+  | { event: typeof MAIN_WORK_EVENT; crew: typeof MAIN; step: 'agent'; call: string; type: string; title: string | null; model: string | null; mode: 'plan' | 'amend' | null }
+  | { event: typeof MAIN_WORK_EVENT; crew: typeof MAIN; step: 'agent-done'; call: string; outcome: 'done' | 'refused' | 'failed' }
+  | { event: typeof MAIN_WORK_EVENT; crew: typeof MAIN; step: 'ask'; call: string; questions: number }
+  | { event: typeof MAIN_WORK_EVENT; crew: typeof MAIN; step: 'ask-done'; call: string }
+  // a new process (startup or resume): nothing the main session had open is still running or waiting
+  | { event: typeof MAIN_WORK_EVENT; crew: typeof MAIN; step: 'reset' }
+
+// longest title a main-work agent line carries, as the title event's own limit
+export const MAIN_WORK_TITLE_MAX = 120
+
+// The skill line for a main-session Skill call, or undefined when it is not an ankur skill.
+export function mainSkillEvent(skill: unknown): MainWorkEvent | undefined {
+  if (typeof skill !== 'string' || !/^ankur:[a-z][a-z0-9-]*$/.test(skill)) return undefined
+  return { event: MAIN_WORK_EVENT, crew: MAIN, step: 'skill', skill }
+}
+
+// The start line of an ankur agent the main session starts outside every crew, or undefined for any other call: one from inside a
+// crew, a project manager (its spawn line names it), a call of no ankur type, or one with no tool_use_id to pair its end by.
+export function mainAgentEvent(input: { agentId?: unknown; subagent_type?: unknown; description?: unknown; name?: unknown; model?: unknown; tool_use_id?: unknown }, mode: 'plan' | 'amend' | undefined): MainWorkEvent | undefined {
+  const type = input.subagent_type
+  if (input.agentId !== undefined || typeof type !== 'string' || roleOf(type) === undefined || isLeadType(type)) return undefined
+  const call = input.tool_use_id
+  if (typeof call !== 'string' || call === '') return undefined
+  const raw = [input.description, input.name].find((v): v is string => typeof v === 'string' && v.trim() !== '')
+  const line = raw?.split('\n')[0]?.trim() ?? ''
+  const title = line === '' ? null : [...line].length > MAIN_WORK_TITLE_MAX ? `${[...line].slice(0, MAIN_WORK_TITLE_MAX - 1).join('')}…` : line
+  return { event: MAIN_WORK_EVENT, crew: MAIN, step: 'agent', call, type, title, model: typeof input.model === 'string' && input.model !== '' ? input.model : null, mode: mode ?? null }
+}
+
+// The name a Workflow script gives itself in its `meta` (`name: 'ankur-plan'`), or null when the text names none.
+export function workflowNameOf(text: unknown): string | null {
+  if (typeof text !== 'string') return null
+  return /\bmeta\s*=\s*\{[^}]*?\bname:\s*['"]([A-Za-z0-9._-]+)['"]/.exec(text)?.[1] ?? null
+}
+
+// The start line of an ankur Workflow the main session runs outside every crew (the plan's draft, ankur-plan), or undefined for any
+// other: one from inside a crew, one with no tool_use_id, one not named ankur-*, and ankur-stage, whose crews log their own spawns.
+// A Workflow runs on after its call returns, so its line has no end: the floor counts it over once the plan it drafts is written.
+export function mainWorkflowEvent(input: { agentId?: unknown; tool_use_id?: unknown; description?: unknown }, name: string | null): MainWorkEvent | undefined {
+  const call = input.tool_use_id
+  if (input.agentId !== undefined || typeof call !== 'string' || call === '' || name === null || !/^ankur-/.test(name) || name === 'ankur-stage') return undefined
+  const raw = typeof input.description === 'string' ? input.description.split('\n')[0]?.trim() ?? '' : ''
+  const title = raw === '' ? null : [...raw].length > MAIN_WORK_TITLE_MAX ? `${[...raw].slice(0, MAIN_WORK_TITLE_MAX - 1).join('')}\u2026` : raw
+  return { event: MAIN_WORK_EVENT, crew: MAIN, step: 'agent', call, type: `workflow:${name}`, title, model: null, mode: name === 'ankur-plan' ? 'plan' : null }
+}
+
+// The open line of a main-session question card, or undefined without a tool_use_id. `questions` counts the card's questions.
+export function mainAskEvent(input: { agentId?: unknown; questions?: unknown; tool_use_id?: unknown }): MainWorkEvent | undefined {
+  const call = input.tool_use_id
+  if (input.agentId !== undefined || typeof call !== 'string' || call === '') return undefined
+  return { event: MAIN_WORK_EVENT, crew: MAIN, step: 'ask', call, questions: Array.isArray(input.questions) ? input.questions.length : 0 }
+}
 
 // The fetch gate: every WebFetch and WebSearch call passes this one pure function. It allows every call
 // today; a guardrail added later is a change here and its tests alone.
@@ -996,7 +1057,10 @@ export const SHELL_RULES =
 
 // What the main session is told at every start, resume, clear and compact, so its first worktree brief carries the rules
 // and the refusal below does not fire.
-export const SHELL_RULES_NOTE = `${MARK} Every Agent call with isolation "worktree" must include this block in its prompt, word for word: "${SHELL_RULES}"`
+// The worktrees plugin (a dependency) adds isolation "worktree" to every Agent call whose type is not declared read-only, so a
+// hand-written brief with no isolation of its own (init's design engineer, the plan's design engineer on the project manager path)
+// still lands in a worktree and is refused without the block: the note says so.
+export const SHELL_RULES_NOTE = `${MARK} Every Agent call that runs in a worktree must include this block in its prompt. That is every call with isolation "worktree", and, with the worktrees plugin installed, every Agent call whose type is not declared read-only, because worktrees adds the isolation itself: a design engineer, a hotfix agent and any other writing agent need the block even when the call names no isolation. Add it word for word: "${SHELL_RULES}"`
 
 // Retro F-10. An Agent call with isolation "worktree" whose prompt lacks the shell rules is refused, with the block quoted.
 // Refused, not rewritten: a rewritten input gets no auto-mode verdict (F-9), and neither do the Agent calls beside it.
@@ -1662,6 +1726,25 @@ type State = {
   events: Promise<unknown>
   // how many of those appends are queued or running
   eventsPending: number
+  // background ankur agents the main session started outside every crew, by id: the tool_use_id their main-work start line carries
+  mainAgents: Map<string, string>
+  // the session folder last found to be a run (RUN_MARKERS): once one is there it stays, so it is looked for until then
+  runDir?: string
+}
+
+// Whether this session's ankur folder is a run yet: any of RUN_MARKERS in it. Main-work lines are logged only then, so a session
+// that never starts a run writes no event log.
+async function inRun($: $, state: State): Promise<boolean> {
+  const dir = await rootOf($, state)
+  if (dir === undefined) return false
+  if (state.runDir === dir) return true
+  for (const file of RUN_MARKERS) {
+    if (await $.fs.exists(`${dir}/${file}`)) {
+      state.runDir = dir
+      return true
+    }
+  }
+  return false
 }
 
 const LIMIT_RESET_REF = { plugin: 'ankur', key: 'limitReset' } as const
@@ -2549,6 +2632,7 @@ export function registerGates(on: On): void {
     stopped: new Set(),
     events: Promise.resolve(),
     eventsPending: 0,
+    mainAgents: new Map(),
   }
   const wakes: Wakes = { checking: false, fired: new Set(), work: Promise.resolve() }
   // appends to the messages log, one at a time
@@ -2558,6 +2642,7 @@ export function registerGates(on: On): void {
 
   on('session.end', { reason: 'clear' }, async ($, e, next) => {
     state.known.clear()
+    state.mainAgents.clear()
     state.labels.clear()
     state.models.clear()
     state.handedBack.clear()
@@ -2708,16 +2793,6 @@ export function registerGates(on: On): void {
     const callId = (e as unknown as { tool_use_id?: unknown }).tool_use_id
     const pending = planCall !== undefined && typeof callId === 'string' && callId !== '' ? callId : undefined
     if (pending !== undefined && planCall !== undefined) state.pendingPlanCalls.set(pending, planCall)
-    let result: Awaited<ReturnType<typeof next>>
-    try {
-      result = await next(e)
-    } finally {
-      if (pending !== undefined) state.pendingPlanCalls.delete(pending)
-    }
-    if (result.deny !== undefined) return result
-    const raw = (result.result as { agentId?: unknown } | undefined)?.agentId
-    const id = typeof raw === 'string' ? raw : undefined
-    if (planCall !== undefined && id !== undefined) state.planDesigners.set(id, planCall)
     // an agent the main session starts directly: its brief's `Ankur-Crew:` line names a crew of the plan
     let direct: { crew: string; role: string | undefined } | undefined
     if (caller?.crew === undefined && !startsProjectManager && e.agentId === undefined) {
@@ -2736,6 +2811,39 @@ export function registerGates(on: On): void {
         const named = labels.find(p => p !== undefined && DIRECT_ROLES.has(p.role) && inPlan(p.slug))
         return named === undefined ? undefined : { crew: named.slug, role: named.role }
       })
+    }
+    // an ankur agent the main session starts that no crew owns (the architecture writer, the plan's design engineer): logged before it
+    // runs, since a foreground agent runs inside the call, so the floor shows a run's work before its plan exists
+    const mainWork = caller?.crew === undefined && direct === undefined
+      ? await safely($, 'main work start', async () => {
+        const line = mainAgentEvent(e as unknown as Parameters<typeof mainAgentEvent>[0], planCall)
+        if (line === undefined || !(await inRun($, state))) return undefined
+        await logEvent($, state, line)
+        return line.step === 'agent' ? line.call : undefined
+      })
+      : undefined
+    const mainWorkDone = (outcome: 'done' | 'refused' | 'failed') => mainWork === undefined ? Promise.resolve()
+      : logEvent($, state, { event: MAIN_WORK_EVENT, crew: MAIN, step: 'agent-done', call: mainWork, outcome })
+    let result: Awaited<ReturnType<typeof next>>
+    try {
+      result = await next(e)
+    } catch (err) {
+      await mainWorkDone('failed')
+      throw err
+    } finally {
+      if (pending !== undefined) state.pendingPlanCalls.delete(pending)
+    }
+    if (result.deny !== undefined) {
+      await mainWorkDone('refused')
+      return result
+    }
+    const raw = (result.result as { agentId?: unknown } | undefined)?.agentId
+    const id = typeof raw === 'string' ? raw : undefined
+    if (planCall !== undefined && id !== undefined) state.planDesigners.set(id, planCall)
+    // a background agent ends at its stop; a foreground one has ended when its call returns
+    if (mainWork !== undefined) {
+      if ((e as unknown as { run_in_background?: unknown }).run_in_background === true && id !== undefined) state.mainAgents.set(id, mainWork)
+      else await mainWorkDone('done')
     }
     if (caller?.crew === undefined && !startsProjectManager && direct === undefined) return result
     // the name agent.spawn recorded, which the report file will carry
@@ -2825,7 +2933,27 @@ export function registerGates(on: On): void {
       })
       const refused = outcome?.deny !== undefined ? outcome : undefined
       if (refused !== undefined) return refuse($, state, refusalsLogged, e, refused)
-      if (outcome !== undefined) return next({ ...e, args: outcome.args } as typeof e)
+      // an ankur Workflow outside every crew (the plan's draft): the floor shows it before the plan exists. It runs on after its
+      // call returns, so it logs no end, except when the call itself is refused or fails
+      const started = await safely($, 'main work workflow', async () => {
+        const scriptPath: unknown = e.scriptPath
+        const text = typeof e.script === 'string' ? e.script : typeof scriptPath === 'string' && /\.js$/.test(scriptPath) ? String(await $.fs.read(scriptPath)) : undefined
+        const line = mainWorkflowEvent(e as unknown as Parameters<typeof mainWorkflowEvent>[0], workflowNameOf(text))
+        if (line === undefined || line.step !== 'agent' || !(await inRun($, state))) return undefined
+        await logEvent($, state, line)
+        return line.call
+      })
+      const ended = (how: 'refused' | 'failed') => started === undefined ? Promise.resolve()
+        : logEvent($, state, { event: MAIN_WORK_EVENT, crew: MAIN, step: 'agent-done', call: started, outcome: how })
+      let result: Awaited<ReturnType<typeof next>>
+      try {
+        result = await next(outcome !== undefined ? ({ ...e, args: outcome.args } as typeof e) : e)
+      } catch (err) {
+        await ended('failed')
+        throw err
+      }
+      if ((result as { deny?: unknown } | undefined)?.deny !== undefined) await ended('refused')
+      return result
     }
     return next(e)
   }).catch(failOpen)
@@ -3045,12 +3173,42 @@ export function registerGates(on: On): void {
   on('tool.call', { tool: ['AskUserQuestion'] }, async ($, e, next) => {
     const verdict = await unattendedAskVerdict(e, { ankurDir: await rootOf($, state), exists: p => $.fs.exists(p) })
     if (verdict !== undefined) return refuse($, state, refusalsLogged, e, verdict)
+    // a question card the main session puts to the client in a run: logged when it opens and when it closes, so the floor shows the
+    // run waiting on the client
+    const ask = await safely($, 'main work ask', async () => {
+      const line = mainAskEvent(e as unknown as Parameters<typeof mainAskEvent>[0])
+      if (line === undefined || line.step !== 'ask' || !(await inRun($, state))) return undefined
+      await logEvent($, state, line)
+      return line.call
+    })
+    if (ask === undefined) return next(e)
+    try {
+      return await next(e)
+    } finally {
+      await logEvent($, state, { event: MAIN_WORK_EVENT, crew: MAIN, step: 'ask-done', call: ask })
+    }
+  }).catch(failOpen)
+
+  // an ankur skill the main session runs in a run (init writes the architecture doc, brief takes the client brief): the floor's stage
+  on('tool.call', { tool: 'Skill' }, async ($, e, next) => {
+    if (e.agentId === undefined) {
+      await safely($, 'main work skill', async () => {
+        const line = mainSkillEvent((e as unknown as { skill?: unknown }).skill)
+        if (line !== undefined && (await inRun($, state))) await logEvent($, state, line)
+      })
+    }
     return next(e)
   }).catch(failOpen)
 
   on('classic.SubagentStop', async ($, e, next) => {
     const result = await next(e)
     const id = e.agent_id
+    // a background agent of the main session's own work has ended
+    const mainCall = state.mainAgents.get(id)
+    if (mainCall !== undefined) {
+      state.mainAgents.delete(id)
+      await logEvent($, state, { event: MAIN_WORK_EVENT, crew: MAIN, step: 'agent-done', call: mainCall, outcome: 'done' })
+    }
     // A project manager may stop only on a finished report or a tagged hand-off, at most PROJECT_MANAGER_STOP_BLOCKS times a streak. A stop
     // while its members still work is interim: it goes through and leaves the streak and the tag alone.
     const gate = await safely($, 'project manager stop gate', async () => {
@@ -3139,6 +3297,12 @@ export function registerGates(on: On): void {
     const source = (e as unknown as { source?: unknown }).source
     if (dir !== undefined && typeof source === 'string' && SESSION_START_SOURCES.has(source)) {
       await safely($, 'session start record', async () => writeSessionStart($, dir, source, sid ?? (await $.session.id())))
+    }
+    // a new process holds none of the agents or question cards an earlier one left open: the floor drops them
+    if (dir !== undefined && (source === 'startup' || source === 'resume')) {
+      await safely($, 'main work reset', async () => {
+        if (await inRun($, state)) await logEvent($, state, { event: MAIN_WORK_EVENT, crew: MAIN, step: 'reset' })
+      })
     }
     const notes = dir === undefined ? [SHELL_RULES_NOTE] : [SHELL_RULES_NOTE, `${DIR_NOTE} ${dir}`]
     return { ...result, additionalContext: [...(result.additionalContext ?? []), ...notes] }

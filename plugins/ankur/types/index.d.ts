@@ -75,6 +75,22 @@ export type FloorView = {
   /** The newest ts of any event line of the run (the cost's staleness is read against it), else null. */
   newestEventAt: string | null
   error: string | null
+  /** A run whose plan is not approved yet: what its main session is doing before the crews start, else null or absent. */
+  setup?: SetupView | null
+}
+
+/** What a run does before its crews start, from its `## Run` heading and the main session's main-work event lines. */
+export type SetupView = {
+  /** ISO time the run started: its `## Run` heading in decisions.md, else its first main-work line; null when neither says. */
+  startedAt: string | null
+  /** The newest step the run shows: just started, writing the architecture doc, taking the client brief, drafting the plan, or a plan to approve. */
+  stage: 'starting' | 'architecture' | 'requirements' | 'plan' | 'approval'
+  /** The ankur agents the main session runs that no crew owns, oldest first; `since` is when each started. */
+  agents: { type: string; title: string | null; model: string | null; since: string }[]
+  /** The question cards put to the client and not closed yet: how many questions, and since when (the oldest card); else null. */
+  asking: { questions: number; since: string } | null
+  /** ISO time of the newest main-work line, else null. */
+  lastAt: string | null
 }
 
 export type Tab = 'garden' | 'dashboard' | 'crews' | 'move' | 'decisions' | 'adrs' | 'design'

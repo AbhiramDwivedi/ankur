@@ -7,6 +7,7 @@ import { GAP, agentMembers, countsOf, crewCounts, glyph, noCountsWord, stagesOf,
 import { GLYPH, HOTKEY, ROWS, SECTION_ORDER, SHARE_ORDER, STALE_COST_MS, STATUS_TONE, TONE, UNATTRIBUTED_CREW, WIDTH } from '../style.ts'
 import { TEXT, cutAtWord, modelFamily } from '../text.ts'
 import { cells, packParts, wrapText } from '../wrap.ts'
+import { setupElapsed, setupLines, setupOf, setupStage } from '../setup.ts'
 import type { Part } from '../wrap.ts'
 
 type Key = (typeof SHARE_ORDER)[number]
@@ -36,8 +37,11 @@ function totalText(c: CostSummary): string {
 
 const clock = (iso: string): string => { const t = new Date(iso); return `${two(t.getHours())}:${two(t.getMinutes())}` }
 
-// Whole minutes since the plan was approved, as of the read that built the view: it never ticks between reads.
+// Whole minutes since the plan was approved, as of the read that built the view: it never ticks between reads. Before the plan has crews,
+// the minutes since the run started.
 function elapsedText(v: FloorView): string | null {
+  const pre = setupOf(v)
+  if (pre !== null) return setupElapsed(pre, v.loadedAt)
   if (v.approvedAt === null) return null
   const ms = v.loadedAt - Date.parse(v.approvedAt)
   if (!(ms >= 0)) return null
@@ -47,6 +51,8 @@ function elapsedText(v: FloorView): string | null {
 
 // The stage the run is in: the first stage not all merged, with the count of stages.
 function stageText(v: FloorView): string | null {
+  const pre = setupOf(v)
+  if (pre !== null) return TEXT.setup.head(setupStage(pre), null)
   const stages = stagesOf(v.crews)
   const cur = stages.find(s => s.glyph !== GLYPH.merged)
   return cur === undefined || cur.stage === null ? null : TEXT.dashboard.stage(cur.stage, stages.length)
@@ -292,7 +298,10 @@ function stagesSec(el: El, v: FloorView, width: number): Sec {
   // the way 02 orders crews: the stuck or running stage first, so the first line shown is the stage the run is in
   const rank = (g: string) => [GLYPH.stuck, GLYPH.running, GLYPH.planned].indexOf(g) === -1 ? 3 : [GLYPH.stuck, GLYPH.running, GLYPH.planned].indexOf(g)
   const stages = stagesOf(v.crews).sort((a, b) => rank(a.glyph) - rank(b.glyph))
-  if (stages.length === 0) return lineSec(el, TEXT.crews.none, width)
+  if (stages.length === 0) {
+    const pre = setupOf(v)
+    return lineSec(el, pre === null ? TEXT.crews.none : TEXT.setup.head(setupStage(pre), setupElapsed(pre, v.loadedAt)), width)
+  }
   const merged = ` ${TEXT.merged}`
   const rows = stages.map(s => ({
     glyph: s.glyph, name: s.stage === null ? 'S?' : `S${s.stage}`, total: s.crews.length,
@@ -364,7 +373,14 @@ function progressLines(el: El, c: CrewView, width: number): unknown[] {
 
 function crewsSec(el: El, v: FloorView, width: number): Sec {
   const { Box, Text } = el
-  if (v.crews.length === 0) return lineSec(el, TEXT.crews.none, width)
+  if (v.crews.length === 0) {
+    // before the crews: the questions waiting on the client and each agent the main session runs, one item each
+    const pre = setupOf(v)
+    if (pre === null) return lineSec(el, TEXT.crews.none, width)
+    const toneProps = (t: 'attention' | 'dim' | null): Record<string, unknown> => (t === 'attention' ? { color: TONE.attention, bold: true } : t === 'dim' ? { dimColor: true } : {})
+    const items = setupLines(pre, v.loadedAt).filter(l => l.key !== 'head').map(l => textLines(el, `setup${l.key}`, l.text, width, toneProps(l.tone)))
+    return listSec(el, items, moreOf(el, items.length, '', HOTKEY.dashboard.sections.crews, TEXT.tabs.crews, width))
+  }
   const crews = [...v.crews].sort((a, b) => rank(a) - rank(b))
   const spend = new Map((v.cost?.crews ?? []).map(c => [c.crew, c]))
   const costOf = (c: CrewView): string => (spend.has(c.slug) ? amount(spend.get(c.slug)!.usd) : TEXT.crews.noStatus)
@@ -603,6 +619,15 @@ function shortTitle(el: El, v: FloorView, room: number) {
 
 // A word or two beside each section's head: the stage, the crews' counts with the stuck crew named, the spend with the time it is as of, what
 // waits on the client and how many decisions. Each takes the fullest wording that fits the room its head leaves it (`room`, in cells).
+// The crews section's summary before the crews: the questions waiting on the client, then how many agents work.
+function setupCrewsSummary(v: FloorView): { text: string; color?: string; bold?: boolean }[][] {
+  const pre = setupOf(v)
+  if (pre === null) return []
+  const ask = pre.asking === null ? [] : [{ text: TEXT.setup.askingShort(pre.asking.questions), color: TONE.attention, bold: true }]
+  const work = pre.agents.length === 0 ? [] : [{ text: TEXT.setup.agents(pre.agents.length) }]
+  return [[...ask, ...work], ask.length > 0 ? ask : work]
+}
+
 function summaries(el: El, v: FloorView, room: Record<Key, number>, withFrame: boolean, late: PaneData['late']): Partial<Record<Key, { node: unknown; cells: number }>> {
   const { Text } = el
   const n = countsOf(v)
@@ -627,7 +652,7 @@ function summaries(el: El, v: FloorView, room: Record<Key, number>, withFrame: b
   return {
     stages: withFrame ? undefined : made('stages', v.finishedAt !== null ? [[{ text: `${GLYPH.merged} ${TEXT.finished(v.finishedAt.slice(0, 10))}`, color: TONE.done }]]
       : stage === null ? [] : [[{ text: stage }, ...(elapsed === null ? [] : [{ text: elapsed }])], [{ text: stage }]]),
-    crews: made('crews', v.crews.length === 0 ? [] : n.stuck + n.running === 0 ? [[{ text: TEXT.crews.tally(n.merged, n.total) }]]
+    crews: made('crews', v.crews.length === 0 ? setupCrewsSummary(v) : n.stuck + n.running === 0 ? [[{ text: TEXT.crews.tally(n.merged, n.total) }]]
       : [[...stuckParts(true), ...running], [...stuckParts(false), ...running]]),
     spend: made('spend', late != null && !withFrame ? [[{ text: s.readLate(clock(new Date(late.goodAt).toISOString())), color: TONE.attention }]] : withFrame ? [[...older], []] : [[{ text: `${spend}${asOf}` }, ...older], [{ text: spend }, ...older], [{ text: spend }]]),
     move: withFrame && n.needs > 0 ? undefined : made('move', [[n.needs > 0 ? { text: `${GLYPH.need} ${TEXT.dashboard.waiting}`, color: TONE.attention, bold: true } : { text: s.moveEmpty }]]),

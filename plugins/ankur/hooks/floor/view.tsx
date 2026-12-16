@@ -15,6 +15,8 @@ import { adrs } from './view/adrs.tsx'
 import { design } from './view/design.tsx'
 import { dashboard } from './view/dashboard.tsx'
 import { garden } from './garden/view.tsx'
+import { setup } from './view/setup.tsx'
+import { setupOf } from './setup.ts'
 
 export { band }
 
@@ -241,7 +243,12 @@ export function pane(el: El, d: PaneData, k: PaneCalls) {
   if (d.tab === 'dashboard') return dashboard(el, d, k)
   // nothing has read a run yet: say so, and draw nothing else
   if (v.source === 'none' && v.error === null && v.loadedAt === 0) return <Text dimColor>{TEXT.reading}</Text>
+  // a run whose plan is not approved shows its setup: where the crews would be when it has none, above the planned crews on the
+  // Crews tab when it has them
+  const pre = setupOf(v)
   const body = v.source === 'none' ? <Text dimColor>{TEXT.noRunOpen}</Text>
+    : pre !== null && v.crews.length === 0 && (d.tab === 'garden' || d.tab === 'crews') ? setup(el, d, pre)
+    : pre !== null && d.tab === 'crews' ? <Box flexDirection="column">{setup(el, d, pre, true)}{crews(el, d, k)}</Box>
     : d.tab === 'garden' ? garden(el, d, k) : d.tab === 'crews' ? crews(el, d, k) : d.tab === 'move' ? move(el, d, k)
     : d.tab === 'decisions' ? decisions(el, d) : d.tab === 'adrs' ? adrs(el, d) : design(el, d, k)
   return (

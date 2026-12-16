@@ -25,3 +25,10 @@ export const CREW_NAME_PREFIXES = [`${NEW}-`, `${OLD}-`] // ankur-allow-truss
 export function runDirName(freshExists: boolean, oldExists: boolean): string {
   return !freshExists && oldExists ? OLD : NEW
 }
+
+/**
+ * The files that make a session's ankur folder a run before its plan exists: the decision log, which /ankur:run opens with its
+ * `## Run` heading as its first step; the client brief; and the plan. Every session gets an ankur folder, so a folder with none of
+ * them is a session that never started a run.
+ */
+export const RUN_MARKERS = ['decisions.md', 'brief.json', 'plan.json'] as const
