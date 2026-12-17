@@ -2,6 +2,14 @@
 
 Newest first. The [README](README.md) covers what Ankur does and how to use it. The plugin was called truss before 0.36.0 and foundry before 0.12.0; entries below 0.36.0 use the old names. <!-- ankur-allow-truss --> Since 0.27.0, every entry uses the role names of the project manager rename: the project manager leads a crew, and the program manager (PM) is the main session.
 
+## 0.49.7 (2026-12-17)
+
+With the `Auto (match terminal)` theme, the Garden follows the computer's light or dark mode.
+
+- **The Garden follows the computer's appearance.** When the `/config` theme is Auto and the terminal reports no background through `COLORFGBG`, the floor now reads the computer's own light or dark mode: System Settings > Appearance on macOS, Settings > Personalization > Colors on Windows (also from WSL), and the GNOME colour scheme on Linux. Switching the mode changes the Garden within about 5 seconds. This is the desktop's mode, not the terminal's colours, so a dark terminal on a light desktop still needs a dark theme or `ANKUR_GARDEN_LOOK=dark`. A light or dark `/config` theme and `ANKUR_GARDEN_LOOK` still win, and the floor runs no command then.
+
+Update with `claude plugin marketplace update ankur`, then `claude plugin update ankur@ankur`, then restart Claude Code.
+
 ## 0.49.6 (2026-12-17)
 
 The Garden has a day look for light terminals, so it no longer shows as a dark block on a white console.

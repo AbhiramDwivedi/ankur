@@ -16,13 +16,15 @@ import { TEXT } from './text.ts'
 import { GARDEN_KEY, paintOf, sizeOf } from './garden/view.tsx'
 import { BURST_SECONDS, gardenOf } from './garden/scene.ts'
 import { frameOf, type Size } from './garden/frame.ts'
-import { LOOK_ENV, lookOf } from './garden/look.ts'
+import { LOOK_ENV, lookOf, needsSystem, systemCommand, systemLook } from './garden/look.ts'
 
 const PANE = 'ankur-floor'
 // the `key` of the band's Floor Button: the AbovePrompt hook passes it to band(), and `ui.press` matches on it
 export const BAND_FLOOR_KEY = 'floor'
 const TITLE = 'Factory floor'
 const POLL_MS = 5000
+// the most the computer's appearance may take to read (garden/look.ts)
+const SYSTEM_LOOK_MS = 3000
 // The dock takes the widest width the engine allows (it clamps), and the inline block is tall: the dashboard shares its rows.
 const OPEN_COLUMNS = 400
 const OPEN_ROWS = 60
@@ -103,7 +105,8 @@ const homeOf = async ($: any): Promise<string | undefined> => {
 }
 
 // Whether the terminal reads as light or dark, from what a mod can see: the floor's own ANKUR_GARDEN_LOOK, the theme the person
-// picked in /config, then COLORFGBG. A read that fails says nothing, so the garden falls back to the night one (garden/look.ts).
+// picked in /config, COLORFGBG, then the computer's own appearance. A read that fails says nothing, so the garden falls back to
+// the night one (garden/look.ts). The system command runs only when the first three say nothing.
 const lookFrom = async ($: any): Promise<Look> => {
   let own: unknown
   let theme: unknown
@@ -124,7 +127,16 @@ const lookFrom = async ($: any): Promise<Look> => {
   } catch {
     colorFgBg = undefined
   }
-  return lookOf({ own, theme, colorFgBg })
+  if (!needsSystem({ own, theme, colorFgBg })) return lookOf({ own, theme, colorFgBg })
+  let system: Look | null = null
+  try {
+    const platform = (await $.session.info())?.platform
+    const argv = systemCommand(platform)
+    if (argv !== null) system = systemLook(platform, await $.process.run(argv, { timeoutMs: SYSTEM_LOOK_MS }))
+  } catch {
+    system = null
+  }
+  return lookOf({ own, theme, colorFgBg, system })
 }
 
 // Keeps the look atom in step with the terminal: a theme picked in /config shows at the next poll.
