@@ -2,6 +2,14 @@
 
 Newest first. The [README](README.md) covers what Ankur does and how to use it. The plugin was called truss before 0.36.0 and foundry before 0.12.0; entries below 0.36.0 use the old names. <!-- ankur-allow-truss --> Since 0.27.0, every entry uses the role names of the project manager rename: the project manager leads a crew, and the program manager (PM) is the main session.
 
+## 0.49.6 (2026-12-17)
+
+The Garden has a day look for light terminals, so it no longer shows as a dark block on a white console.
+
+- **The Garden follows a light or dark terminal.** Before, the Garden had only its night look, so on a light terminal it stayed dark. Now it also has a day garden: a pale morning sky that turns blue as crews merge, no stars, green hills and the same plants in deeper colours. The floor picks it when Claude Code's theme in `/config` is a light one, or when the terminal reports a light background through `COLORFGBG` (iTerm2, Konsole, rxvt). With the `Auto (match terminal)` theme in Windows Terminal, macOS Terminal, kitty or Ghostty the floor cannot tell, so pick a light theme or start Claude Code with `ANKUR_GARDEN_LOOK=light`. A theme change shows within about 5 seconds, and the night garden looks as before.
+
+Update with `claude plugin marketplace update ankur`, then `claude plugin update ankur@ankur`, then restart Claude Code.
+
 ## 0.49.5 (2026-12-17)
 
 The floor shows what a run spends while it is still planning, and the Garden draws the planning work.

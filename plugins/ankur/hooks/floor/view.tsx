@@ -2,7 +2,7 @@
 // (the engine's module scan refuses a function handed `$`), so the hooks resolve and pass down.
 // The band and each tab live in view/*; this file keeps the pane frame, the glance and the shared helpers.
 import type { Elements } from 'claude-code'
-import type { Bloomed, CrewView, FloorView, Pictures, ReadLate, Tab } from './types.ts'
+import type { Bloomed, CrewView, FloorView, Look, Pictures, ReadLate, Tab } from './types.ts'
 import type { FillView } from '../../types/index.d.ts'
 import type { Verb } from './actions.ts'
 import { GLYPH, HOTKEY, TONE, VERDICT_TONE, WIDTH } from './style.ts'
@@ -135,6 +135,8 @@ export interface PaneData {
   bloomed: Bloomed | null
   nowMs: number
   cellPixels?: { width: number; height: number }
+  // which garden the picture draws, the night one or the day one; absent, the night one
+  look?: Look
 }
 
 // crewCounts lives in counts.ts, a plain file the checks can import; the views take it from here.

@@ -5,7 +5,7 @@
 import { atom, read, update } from 'claude-code'
 import type { On } from 'claude-code'
 
-import type { Bloomed, FloorView, Pictures, Tab } from './types.ts'
+import type { Bloomed, FloorView, Look, Pictures, Tab } from './types.ts'
 import type { FillView, ReadLate } from '../../types/index.d.ts'
 import { CHECK_MS, crewFill, inspected, openFill, readItem, refusedBy, stuckActions, type Verb } from './actions.ts'
 import { createDiscovery, createLoader, emptyView, fixtureView, floorRepo, slash, type Fs } from './load.ts'
@@ -16,6 +16,7 @@ import { TEXT } from './text.ts'
 import { GARDEN_KEY, paintOf, sizeOf } from './garden/view.tsx'
 import { BURST_SECONDS, gardenOf } from './garden/scene.ts'
 import { frameOf, type Size } from './garden/frame.ts'
+import { LOOK_ENV, lookOf } from './garden/look.ts'
 
 const PANE = 'ankur-floor'
 // the `key` of the band's Floor Button: the AbovePrompt hook passes it to band(), and `ui.press` matches on it
@@ -45,12 +46,14 @@ const readLate = atom({ plugin: 'ankur', key: 'readLate' } as const, null as Rea
 
 // how the garden draws: pixels until a blit says this terminal draws the Image's alt, then half-block cells
 const pictures = atom({ plugin: 'ankur', key: 'pictures' } as const, 'image' as Pictures, { shape: 'pic-1' })
+// which garden the picture draws: the day garden when the terminal reads as light, the night garden otherwise (garden/look.ts)
+const look = atom({ plugin: 'ankur', key: 'look' } as const, 'dark' as Look, { shape: 'look-1' })
 // the crew that merged last while the floor watched, for the garden's burst of petals
 const bloomed = atom({ plugin: 'ankur', key: 'bloomed' } as const, null as Bloomed | null, { shape: 'bloom-1' })
 
 // The garden's animation: what the last draw of the Garden tab showed, so a tick can paint the next frame at its size. Null
 // while the tab is not drawn. `checked` turns true once a blit has said whether this terminal shows the picture.
-interface Shown { view: FloorView; size: Size; mode: Pictures; bloomed: Bloomed | null; expanded: string | null }
+interface Shown { view: FloorView; size: Size; mode: Pictures; bloomed: Bloomed | null; expanded: string | null; look: Look }
 let shown: Shown | null = null
 let checked = false
 let lastFrameAt = 0
@@ -68,7 +71,7 @@ async function animate($: any): Promise<void> {
   const bursting = s.bloomed !== null && now - s.bloomed.at < BURST_SECONDS * 1000
   if (checked && now - lastFrameAt < (bursting ? BURST_FRAME_MS : FRAME_MS)) return
   lastFrameAt = now
-  const frame = frameOf(gardenOf(s.view), s.size, s.mode, paintOf({ bloomed: s.bloomed, nowMs: now, expanded: s.expanded }))
+  const frame = frameOf(gardenOf(s.view), s.size, s.mode, paintOf({ bloomed: s.bloomed, nowMs: now, expanded: s.expanded, look: s.look }))
   try {
     const res = await $.ui.blit(frame.kind === 'image'
       ? { requestId: PANE, key: GARDEN_KEY, source: { rgba: frame.rgba, width: frame.width, height: frame.height } }
@@ -97,6 +100,37 @@ const homeOf = async ($: any): Promise<string | undefined> => {
   } catch {
     return undefined
   }
+}
+
+// Whether the terminal reads as light or dark, from what a mod can see: the floor's own ANKUR_GARDEN_LOOK, the theme the person
+// picked in /config, then COLORFGBG. A read that fails says nothing, so the garden falls back to the night one (garden/look.ts).
+const lookFrom = async ($: any): Promise<Look> => {
+  let own: unknown
+  let theme: unknown
+  let colorFgBg: unknown
+  try {
+    own = await $.env.get(LOOK_ENV)
+  } catch {
+    own = undefined
+  }
+  try {
+    const rows = (await $.config.list()) as any[]
+    theme = rows.find(row => row?.key === 'theme')?.value
+  } catch {
+    theme = undefined
+  }
+  try {
+    colorFgBg = await $.env.get('COLORFGBG')
+  } catch {
+    colorFgBg = undefined
+  }
+  return lookOf({ own, theme, colorFgBg })
+}
+
+// Keeps the look atom in step with the terminal: a theme picked in /config shows at the next poll.
+const followLook = async ($: any): Promise<void> => {
+  const now = await lookFrom($)
+  if ((await read($, look)) !== now) await update($, look, () => now)
 }
 
 // The session's id, or undefined when the engine gives none: the floor then shows the newest run.
@@ -375,6 +409,7 @@ export function setupFloor(on: On): void {
       const first = await refresh(fs, await $.clock.now())
       if (first !== null) await update($, view, () => first)
       if (lateChanged()) await update($, readLate, () => late)
+      await followLook($)
       $.clock.every(TICK_MS, () => void animate($))
       $.clock.every(POLL_MS, async () => {
         const before = await read($, view)
@@ -382,6 +417,7 @@ export function setupFloor(on: On): void {
         if (got !== null) await bloom($, before, got)
         if (got !== null) await update($, view, () => got)
         if (lateChanged()) await update($, readLate, () => late)
+        await followLook($)
       })
     } catch {
       // nothing to draw; the gate hooks already started
@@ -430,6 +466,7 @@ export function setupFloor(on: On): void {
     const columns = e.props.bodyColumns ?? 80
     const line = await read($, preview)
     const open = await read($, expanded)
+    const shade = await read($, look)
     const tree = pane(
       el,
       {
@@ -451,6 +488,7 @@ export function setupFloor(on: On): void {
         bloomed: await read($, bloomed),
         nowMs,
         ...(cellPixels === undefined ? {} : { cellPixels }),
+        look: shade,
       },
       {
         onTab: t => void Promise.all([update($, tab, () => t), closeFill($)]).then(() => focusTab($, t)),
@@ -468,7 +506,7 @@ export function setupFloor(on: On): void {
     )
     const d = { columns, rows: e.props.scroll?.bodyRows as number | undefined, cellPixels }
     shown = (await read($, tab)) === 'garden' && v.source !== 'none'
-      ? { view: v, size: sizeOf(d), mode: await read($, pictures), bloomed: await read($, bloomed), expanded: await read($, expanded) }
+      ? { view: v, size: sizeOf(d), mode: await read($, pictures), bloomed: await read($, bloomed), expanded: await read($, expanded), look: shade }
       : null
     revealStep($, previewReveal, line, holdsKey(tree, PREVIEW_KEY), () => revealPreview($))
     revealStep($, crewReveal, open, open !== null && holdsKey(tree, crewKey(open)), () => revealCrew($, open as string))

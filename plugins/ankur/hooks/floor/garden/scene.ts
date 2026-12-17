@@ -6,7 +6,7 @@
 // Before the plan is approved and while it has no crews, the hillside holds the planning instead: a shoot per ankur agent the
 // main session runs (the design engineer, the checkers), and the plan itself as a seed, a bud once it waits for approval.
 // Pure functions of the view: no `$`, no clock (the time comes in as `t`).
-import type { CrewView, FloorView, SetupView } from '../types.ts'
+import type { CrewView, FloorView, Look, SetupView } from '../types.ts'
 import { Canvas, hex, mix, type Rgb } from './canvas.ts'
 
 export type Phase = 'seed' | 'growing' | 'bud' | 'red' | 'bloom' | 'composted' | 'frozen'
@@ -55,8 +55,10 @@ export const family = (model: string | null): Family | null => {
   return m.includes('opus') ? 'opus' : m.includes('sonnet') ? 'sonnet' : m.includes('haiku') ? 'haiku' : m.includes('fable') ? 'fable' : 'other'
 }
 
-// The colours, by name; the scene holds no other literal.
-export const COLOR = {
+// The colours of one look, by name; the scene holds no other literal. The night garden is for a dark terminal: a night sky
+// that lightens toward dawn as crews merge. The day garden is for a light one: a pale morning sky that turns to a clear day,
+// with darker stems, frost and marks so they show against it, and no stars.
+const DARK = {
   nightTop: hex('#070a1c'), nightMid: hex('#14143a'), nightLow: hex('#271f4a'),
   dawnTop: hex('#1d2150'), dawnMid: hex('#5b3d72'), dawnLow: hex('#e0926f'),
   star: hex('#e9ecff'), dawnGlow: hex('#ffb07a'), sun: hex('#ffd98a'),
@@ -69,11 +71,37 @@ export const COLOR = {
   lantern: hex('#ffc861'), post: hex('#8a7d74'), firefly: hex('#fff2a8'),
   stoneBloom: hex('#f39ab5'), stoneBud: hex('#8fd694'), stoneGrow: hex('#f5c35b'), stoneFrozen: hex('#9fd8ff'), stoneRed: hex('#ff6b6b'),
   stoneAhead: hex('#4a4140'),
-} as const
-
-export const LEAF: Record<Family, Rgb> = {
-  opus: hex('#a98bfa'), sonnet: hex('#4fd6c2'), haiku: hex('#f2c14e'), fable: hex('#f27cb8'), other: hex('#7fcf8f'),
+  // the mark over the crew the person has open
+  mark: hex('#e9ecff'),
 }
+
+export type Colors = { readonly [K in keyof typeof DARK]: Rgb }
+
+const LIGHT: Colors = {
+  nightTop: hex('#a9bfdc'), nightMid: hex('#c9d6ea'), nightLow: hex('#e9dccf'),
+  dawnTop: hex('#6fb1e6'), dawnMid: hex('#b4d9f2'), dawnLow: hex('#fde7b0'),
+  star: hex('#ffffff'), dawnGlow: hex('#fff1c4'), sun: hex('#ffc23d'),
+  hillFar: hex('#9fb5a6'), hillFarDawn: hex('#8fc48b'), hillNear: hex('#86a58e'), hillNearDawn: hex('#74b06d'),
+  soil: hex('#a27a52'), bed: hex('#b88d62'), grass: hex('#3f8f4e'), wall: hex('#7a5c42'), slab: hex('#a8927c'),
+  stem: hex('#2f8a55'), stemFrozen: hex('#4f8fb3'), frost: hex('#3f7fae'), frostGlow: hex('#9ccbff'),
+  petal: hex('#f08fb6'), petalEdge: hex('#c24f7f'), heart: hex('#e0a21a'), bloomGlow: hex('#ffc2dc'),
+  bud: hex('#d95c8c'), red: hex('#d93636'), shoot: hex('#1f9f72'),
+  seed: hex('#c98a12'), mound: hex('#7d5c3f'), compost: hex('#6e5a4a'), cross: hex('#4e433c'),
+  lantern: hex('#e8961a'), post: hex('#5e5249'), firefly: hex('#d9a400'),
+  stoneBloom: hex('#d9638f'), stoneBud: hex('#3f9e52'), stoneGrow: hex('#c98a12'), stoneFrozen: hex('#3f8fcf'), stoneRed: hex('#d93f3f'),
+  stoneAhead: hex('#8c7c6c'),
+  mark: hex('#2b3550'),
+}
+
+export const COLORS: Record<Look, Colors> = { dark: DARK, light: LIGHT }
+// The night garden's colours, as the scene drew before it had a day garden.
+export const COLOR: Colors = DARK
+
+export const LEAVES: Record<Look, Record<Family, Rgb>> = {
+  dark: { opus: hex('#a98bfa'), sonnet: hex('#4fd6c2'), haiku: hex('#f2c14e'), fable: hex('#f27cb8'), other: hex('#7fcf8f') },
+  light: { opus: hex('#7b5ce6'), sonnet: hex('#1a9e88'), haiku: hex('#c99212'), fable: hex('#d94c92'), other: hex('#43a057') },
+}
+export const LEAF = LEAVES.dark
 
 const SUMMIT = 0.08
 const BASE_GROUND = 0.88
@@ -185,6 +213,8 @@ export interface Paint {
   grain?: number
   // false leaves the stars out: the cell picture draws its stars as text instead (frame.ts)
   stars?: boolean
+  // the night garden (dark, the default) or the day garden (light): look.ts picks it from the terminal
+  look?: Look
 }
 
 export const BURST_SECONDS = 6
@@ -197,6 +227,8 @@ const COARSE_SCALE = 0.42
 // Paints the garden into a w by h canvas.
 export function paint(g: Garden, w: number, h: number, p: Paint): Canvas {
   const grain = Math.max(1, p.grain ?? 1)
+  const look = p.look ?? 'dark'
+  const C = COLORS[look]
   const c = new Canvas(w, h, grain === 1)
   // design units: about one pixel at 260 rows of picture, never too thin to show on a coarse grid
   const s = scaleOf(h, grain)
@@ -204,66 +236,66 @@ export function paint(g: Garden, w: number, h: number, p: Paint): Canvas {
   const dawn = g.done ? 1 : g.progress
   // the sky
   c.vgradient(0, h, [
-    [0, mix(COLOR.nightTop, COLOR.dawnTop, dawn)],
-    [0.55, mix(COLOR.nightMid, COLOR.dawnMid, dawn)],
-    [1, mix(COLOR.nightLow, COLOR.dawnLow, dawn * 0.85)],
+    [0, mix(C.nightTop, C.dawnTop, dawn)],
+    [0.55, mix(C.nightMid, C.dawnMid, dawn)],
+    [1, mix(C.nightLow, C.dawnLow, dawn * 0.85)],
   ])
   const sx = g.summit * w
   const lastGround = (g.stages[g.stages.length - 1]?.ground ?? BASE_GROUND) * h
   const peakY = lastGround - 0.13 * h
-  c.glow(sx, peakY, w * 0.5, COLOR.dawnGlow, 0.12 + 0.5 * dawn, 0.75)
-  // stars, fading as the dawn comes and near the summit
-  for (let i = 0; i < (p.stars === false ? 0 : 140); i++) {
+  c.glow(sx, peakY, w * 0.5, C.dawnGlow, 0.12 + 0.5 * dawn, 0.75)
+  // stars, fading as the dawn comes and near the summit; the day garden has none
+  for (let i = 0; i < (p.stars === false || look === 'light' ? 0 : 140); i++) {
     const x = rand(i) * w
     const y = rand(i + 500) * h * 0.62
     const near = Math.hypot(x - sx, y - peakY) / w
     const a = (1 - 0.85 * dawn) * Math.min(1, near * 2.5) * (0.35 + 0.65 * rand(i + 900)) * (0.75 + 0.25 * Math.sin(p.t * 1.3 + i))
-    if (a > (h < 120 ? 0.45 : 0.04)) c.circle(x, y, Math.max(0.5, 0.7 * s * (0.6 + rand(i + 77))), COLOR.star, a)
+    if (a > (h < 120 ? 0.45 : 0.04)) c.circle(x, y, Math.max(0.5, 0.7 * s * (0.6 + rand(i + 77))), C.star, a)
   }
   // the sun, once the run is done
   if (g.done) {
-    c.glow(sx, peakY - 14 * s, w * 0.2, COLOR.sun, 0.55)
+    c.glow(sx, peakY - 14 * s, w * 0.2, C.sun, 0.55)
     // the faint rays need the fine grid: on cells they come out as grey streaks, so the sun shows bare there
     for (let i = 0; i < (grain === 1 ? 9 : 0); i++) {
       const a = Math.PI * (1.05 + i * 0.1)
       const r0 = 30 * s
       const r1 = (70 + 25 * (i % 2)) * s
-      c.line(sx + Math.cos(a) * r0, peakY - 14 * s + Math.sin(a) * r0, sx + Math.cos(a) * r1, peakY - 14 * s + Math.sin(a) * r1, lw(1.4), COLOR.sun, 0.4)
+      c.line(sx + Math.cos(a) * r0, peakY - 14 * s + Math.sin(a) * r0, sx + Math.cos(a) * r1, peakY - 14 * s + Math.sin(a) * r1, lw(1.4), C.sun, 0.4)
     }
-    c.circle(sx, peakY - 14 * s, 20 * s, COLOR.sun, 1)
+    c.circle(sx, peakY - 14 * s, 20 * s, C.sun, 1)
   }
   // two far hills
-  c.under(x => h * (0.6 + 0.045 * Math.sin((x / w) * 6.1 + 1.2) + 0.02 * Math.sin((x / w) * 17)), mix(COLOR.hillFar, COLOR.hillFarDawn, dawn), 0.9)
-  c.under(x => h * (0.7 + 0.04 * Math.sin((x / w) * 4.3 + 3.1)), mix(COLOR.hillNear, COLOR.hillNearDawn, dawn), 0.9)
+  c.under(x => h * (0.6 + 0.045 * Math.sin((x / w) * 6.1 + 1.2) + 0.02 * Math.sin((x / w) * 17)), mix(C.hillFar, C.hillFarDawn, dawn), 0.9)
+  c.under(x => h * (0.7 + 0.04 * Math.sin((x / w) * 4.3 + 3.1)), mix(C.hillNear, C.hillNearDawn, dawn), 0.9)
   // the summit: a rounded crest past the last step
   const sx0 = (g.stages[g.stages.length - 1]?.x1 ?? 1 - 0.08) * w
   c.under(x => {
     const u = Math.min(1, Math.max(0, (x - sx0) / (w - sx0)))
     return lastGround - (peakY > 0 ? (lastGround - peakY) * Math.pow(Math.sin(Math.PI * Math.min(1, u * 1.0)), 1.4) : 0)
-  }, COLOR.soil, 1, sx0, w)
+  }, C.soil, 1, sx0, w)
   for (let x = Math.floor(sx0); x < w; x++) {
     const u = Math.min(1, Math.max(0, (x + 0.5 - sx0) / (w - sx0)))
     const y = lastGround - (lastGround - peakY) * Math.pow(Math.sin(Math.PI * u), 1.4)
-    c.circle(x + 0.5, y, lw(1.1) / 2, COLOR.grass, 0.9)
+    c.circle(x + 0.5, y, lw(1.1) / 2, C.grass, 0.9)
   }
   // the beacon on the peak: dim until done
-  c.line(sx, peakY, sx, peakY - 22 * s, lw(1.2), COLOR.post, 0.8)
-  c.circle(sx, peakY - 24 * s, 3.2 * s, g.done ? COLOR.sun : COLOR.post, g.done ? 1 : 0.6)
-  if (g.done) c.glow(sx, peakY - 24 * s, 26 * s, COLOR.sun, 0.6)
+  c.line(sx, peakY, sx, peakY - 22 * s, lw(1.2), C.post, 0.8)
+  c.circle(sx, peakY - 24 * s, 3.2 * s, g.done ? C.sun : C.post, g.done ? 1 : 0.6)
+  if (g.done) c.glow(sx, peakY - 24 * s, 26 * s, C.sun, 0.6)
   // the steps
   g.stages.forEach((st, k) => {
     const x0 = st.x0 * w
     const x1 = st.x1 * w
     const y = st.ground * h
-    c.rect(x0, y, x1 + 1, h, COLOR.soil)
-    c.vgradientRect(x0, y, x1 + 1, y + 0.07 * h, COLOR.bed, COLOR.soil)
-    c.rect(x0, y - lw(1.2) / 2, x1, y + lw(1.2) / 2, COLOR.grass)
+    c.rect(x0, y, x1 + 1, h, C.soil)
+    c.vgradientRect(x0, y, x1 + 1, y + 0.07 * h, C.bed, C.soil)
+    c.rect(x0, y - lw(1.2) / 2, x1, y + lw(1.2) / 2, C.grass)
     if (k > 0) {
       const prev = g.stages[k - 1].ground * h
-      c.rect(x0 - 4 * s, y, x0 + 2 * s, prev + 1, COLOR.wall)
+      c.rect(x0 - 4 * s, y, x0 + 2 * s, prev + 1, C.wall)
       for (let j = 1; j <= 3; j++) {
         const sy = y + ((prev - y) * j) / 4
-        c.rect(x0 - 7 * s + j * 1.5 * s, sy - 1.2 * s, x0 + 2 * s, sy + 1.2 * s, COLOR.slab, 0.85)
+        c.rect(x0 - 7 * s + j * 1.5 * s, sy - 1.2 * s, x0 + 2 * s, sy + 1.2 * s, C.slab, 0.85)
       }
     }
   })
@@ -271,8 +303,8 @@ export function paint(g: Garden, w: number, h: number, p: Paint): Canvas {
   for (const pl of g.plants) {
     const x = pl.x * w
     const y = pl.ground * h + 0.035 * h
-    const col = pl.phase === 'bloom' ? COLOR.stoneBloom : pl.phase === 'bud' ? COLOR.stoneBud : pl.phase === 'growing' ? COLOR.stoneGrow
-      : pl.phase === 'frozen' ? COLOR.stoneFrozen : pl.phase === 'red' ? COLOR.stoneRed : COLOR.stoneAhead
+    const col = pl.phase === 'bloom' ? C.stoneBloom : pl.phase === 'bud' ? C.stoneBud : pl.phase === 'growing' ? C.stoneGrow
+      : pl.phase === 'frozen' ? C.stoneFrozen : pl.phase === 'red' ? C.stoneRed : C.stoneAhead
     const lit = pl.phase !== 'seed' && pl.phase !== 'composted'
     if (lit) c.glow(x, y, 12 * s, col, 0.35)
     c.ellipse(x, y, 5 * s, 2.4 * s, 0, col, lit ? 0.95 : 0.6)
@@ -281,37 +313,38 @@ export function paint(g: Garden, w: number, h: number, p: Paint): Canvas {
   for (const pl of g.plants) if (pl.slug === p.selected) {
     const x = pl.x * w
     const y = pl.ground * h
-    // the coarse grid of cells has no soft light: a small mark points down at the plant from the sky instead
-    if (grain > 1) {
+    // the coarse grid of cells has no soft light, and a light sky shows none: a small mark points down at the plant instead
+    if (grain > 1 || look === 'light') {
       const top = y * 0.18
-      c.line(x - grain * 1.5, top, x + grain * 1.5, top, grain, COLOR.star, 1)
-      c.line(x, top, x, top + grain * 2, grain, COLOR.star, 1)
+      const k = Math.max(grain, 2 * s)
+      c.line(x - k * 1.5, top, x + k * 1.5, top, k, C.mark, 1)
+      c.line(x, top, x, top + k * 2, k, C.mark, 1)
       continue
     }
     for (let yy = Math.floor(y * 0.25); yy < y; yy++) {
       const half = 6 * s + ((yy - y * 0.25) / (y * 0.75)) * 26 * s
-      for (let xx = Math.floor(x - half); xx <= x + half; xx++) c.add(xx, yy, COLOR.star, 0.05 * (1 - Math.abs(xx - x) / half))
+      for (let xx = Math.floor(x - half); xx <= x + half; xx++) c.add(xx, yy, C.star, 0.05 * (1 - Math.abs(xx - x) / half))
     }
   }
-  for (const pl of g.plants) plant(c, pl, w, h, s, p, grain)
+  for (const pl of g.plants) plant(c, C, pl, w, h, s, p, grain)
   return c
 }
 
-function plant(c: Canvas, pl: PlantSpot, w: number, h: number, s: number, p: Paint, grain: number): void {
+function plant(c: Canvas, C: Colors, pl: PlantSpot, w: number, h: number, s: number, p: Paint, grain: number): void {
   const x = pl.x * w
   const y = pl.ground * h
   const lw = (n: number) => Math.max(grain, n * s)
   if (pl.phase === 'seed') {
-    c.ellipse(x, y, 7 * s, 2.5 * s, 0, COLOR.mound)
-    c.glow(x, y - 2 * s, 9 * s, COLOR.seed, 0.25)
-    c.circle(x, y - 1.5 * s, 1.8 * s, COLOR.seed)
-    if (pl.lantern) lantern(c, x, y, s, h, p.t, grain)
+    c.ellipse(x, y, 7 * s, 2.5 * s, 0, C.mound)
+    c.glow(x, y - 2 * s, 9 * s, C.seed, 0.25)
+    c.circle(x, y - 1.5 * s, 1.8 * s, C.seed)
+    if (pl.lantern) lantern(c, C, x, y, s, h, p.t, grain)
     return
   }
   if (pl.phase === 'composted') {
-    c.ellipse(x, y, 9 * s, 3 * s, 0, COLOR.compost)
-    c.line(x - 3 * s, y - 9 * s, x + 3 * s, y - 3 * s, lw(1.2), COLOR.cross, 0.8)
-    c.line(x + 3 * s, y - 9 * s, x - 3 * s, y - 3 * s, lw(1.2), COLOR.cross, 0.8)
+    c.ellipse(x, y, 9 * s, 3 * s, 0, C.compost)
+    c.line(x - 3 * s, y - 9 * s, x + 3 * s, y - 3 * s, lw(1.2), C.cross, 0.8)
+    c.line(x + 3 * s, y - 9 * s, x - 3 * s, y - 3 * s, lw(1.2), C.cross, 0.8)
     return
   }
   // room above the ground, kept below the top of the picture
@@ -323,7 +356,7 @@ function plant(c: Canvas, pl: PlantSpot, w: number, h: number, s: number, p: Pai
   const sway = frozen ? 0 : Math.sin(p.t * 0.9 + pl.x * 13) * 2.2 * s
   // the stem: a soft S, swaying at the tip
   const at = (u: number): [number, number] => [x + Math.sin(u * 2.4) * 3 * s * (1 - u) + sway * u * u, y - height * u]
-  const stem = frozen ? COLOR.stemFrozen : COLOR.stem
+  const stem = frozen ? C.stemFrozen : C.stem
   const N = 14
   for (let i = 0; i < N; i++) {
     const [ax, ay] = at(i / N)
@@ -331,43 +364,44 @@ function plant(c: Canvas, pl: PlantSpot, w: number, h: number, s: number, p: Pai
     c.line(ax, ay, bx, by, lw(2.2 - (i / N) * 0.8), stem, 1)
   }
   // leaves, one per agent that ran, coloured by its model
+  const leafOf = LEAVES[p.look ?? 'dark']
   const leaves = pl.models.length > 0 ? pl.models.slice(0, 7) : (['other', 'other'] as Family[])
   leaves.forEach((f, i) => {
     const u = 0.22 + (0.6 * (i + 0.5)) / leaves.length
     const [lx, ly] = at(u)
     const side = i % 2 === 0 ? 1 : -1
-    const col = frozen ? mix(LEAF[f], COLOR.frost, 0.6) : LEAF[f]
+    const col = frozen ? mix(leafOf[f], C.frost, 0.6) : leafOf[f]
     c.ellipse(lx + side * 6 * s, ly - 1.5 * s, 7 * s, 2.6 * s, side * -0.5, col, 0.95)
   })
   const [tx, ty] = at(1)
   if (pl.phase === 'bloom') {
-    c.glow(tx, ty, 34 * s, COLOR.bloomGlow, 0.45)
+    c.glow(tx, ty, 34 * s, C.bloomGlow, 0.45)
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2 + p.t * 0.05
-      c.ellipse(tx + Math.cos(a) * 6.5 * s, ty + Math.sin(a) * 6.5 * s, 6.5 * s, 3.4 * s, a, COLOR.petalEdge, 1)
-      c.ellipse(tx + Math.cos(a) * 6.5 * s, ty + Math.sin(a) * 6.5 * s, 5.6 * s, 2.7 * s, a, COLOR.petal, 1)
+      c.ellipse(tx + Math.cos(a) * 6.5 * s, ty + Math.sin(a) * 6.5 * s, 6.5 * s, 3.4 * s, a, C.petalEdge, 1)
+      c.ellipse(tx + Math.cos(a) * 6.5 * s, ty + Math.sin(a) * 6.5 * s, 5.6 * s, 2.7 * s, a, C.petal, 1)
     }
-    c.circle(tx, ty, 2.8 * s, COLOR.heart)
+    c.circle(tx, ty, 2.8 * s, C.heart)
   } else if (pl.phase === 'bud') {
-    c.glow(tx, ty, 18 * s, COLOR.bloomGlow, 0.35)
-    c.ellipse(tx, ty - 2 * s, 3.2 * s, 5.5 * s, 0, COLOR.bud)
+    c.glow(tx, ty, 18 * s, C.bloomGlow, 0.35)
+    c.ellipse(tx, ty - 2 * s, 3.2 * s, 5.5 * s, 0, C.bud)
   } else if (pl.phase === 'red') {
-    c.glow(tx, ty, 16 * s, COLOR.red, 0.4)
-    c.circle(tx, ty, 2.8 * s, COLOR.red)
+    c.glow(tx, ty, 16 * s, C.red, 0.4)
+    c.circle(tx, ty, 2.8 * s, C.red)
   } else if (frozen) {
-    c.glow(x, y - height * 0.5, height * 0.6, COLOR.frostGlow, 0.18, 1.2)
+    c.glow(x, y - height * 0.5, height * 0.6, C.frostGlow, 0.18, 1.2)
     for (let i = 0; i < 3; i++) {
       const [fx, fy] = at(0.3 + i * 0.2)
       const r = 4 * s
       for (let k = 0; k < 3; k++) {
         const a = (k / 3) * Math.PI
-        c.line(fx - Math.cos(a) * r, fy - Math.sin(a) * r, fx + Math.cos(a) * r, fy + Math.sin(a) * r, lw(0.9), COLOR.frost, 0.9)
+        c.line(fx - Math.cos(a) * r, fy - Math.sin(a) * r, fx + Math.cos(a) * r, fy + Math.sin(a) * r, lw(0.9), C.frost, 0.9)
       }
     }
-    c.circle(tx, ty, 2.2 * s, COLOR.frost)
+    c.circle(tx, ty, 2.2 * s, C.frost)
   } else {
-    c.glow(tx, ty, 14 * s, COLOR.shoot, 0.35)
-    c.ellipse(tx + 3 * s, ty, 5 * s, 2.2 * s, -0.4, COLOR.shoot)
+    c.glow(tx, ty, 14 * s, C.shoot, 0.35)
+    c.ellipse(tx + 3 * s, ty, 5 * s, 2.2 * s, -0.4, C.shoot)
   }
   // fireflies round a plant at work
   if (pl.phase === 'growing' || pl.phase === 'bud') {
@@ -376,39 +410,39 @@ function plant(c: Canvas, pl: PlantSpot, w: number, h: number, s: number, p: Pai
       const fx = tx + Math.cos(a) * (14 + 5 * i) * s
       const fy = ty + height * 0.25 + Math.sin(a * 1.3) * (10 + 6 * i) * s
       const tw = 0.55 + 0.45 * Math.sin(p.t * 3 + i * 1.7)
-      c.glow(fx, fy, 7 * s, COLOR.firefly, 0.5 * tw)
-      c.circle(fx, fy, 1.1 * s, COLOR.firefly, tw)
+      c.glow(fx, fy, 7 * s, C.firefly, 0.5 * tw)
+      c.circle(fx, fy, 1.1 * s, C.firefly, tw)
     }
   }
-  if (pl.lantern) lantern(c, x, y, s, h, p.t, grain)
+  if (pl.lantern) lantern(c, C, x, y, s, h, p.t, grain)
   // a crew that just merged: its petals burst outward and fade
   if (p.bloomed && p.bloomed.slug === pl.slug && p.bloomed.age < BURST_SECONDS) {
     const k = p.bloomed.age / BURST_SECONDS
     const fade = 1 - k
-    c.ring(tx, ty, (14 + 60 * k) * s, lw(1.2), COLOR.petal, 0.5 * fade)
+    c.ring(tx, ty, (14 + 60 * k) * s, lw(1.2), C.petal, 0.5 * fade)
     for (let i = 0; i < 16; i++) {
       const a = (i / 16) * Math.PI * 2 + rand(i) * 0.4
       const r = (12 + (40 + 30 * rand(i + 3)) * k) * s
-      c.ellipse(tx + Math.cos(a) * r, ty + Math.sin(a) * r + 20 * k * k * s, 3 * s, 1.5 * s, a + k * 4, COLOR.petal, fade)
+      c.ellipse(tx + Math.cos(a) * r, ty + Math.sin(a) * r + 20 * k * k * s, 3 * s, 1.5 * s, a + k * 4, C.petal, fade)
     }
   }
 }
 
 // A lantern on a crook post beside a crew that waits on the person.
-function lantern(c: Canvas, x: number, y: number, s: number, h: number, t: number, grain: number): void {
+function lantern(c: Canvas, C: Colors, x: number, y: number, s: number, h: number, t: number, grain: number): void {
   const px = x + 16 * s
   const top = y - Math.min(0.3 * h, 70 * s)
   const lw = Math.max(grain, 1.3 * s)
-  c.line(px, y, px, top, lw, COLOR.post, 0.9)
+  c.line(px, y, px, top, lw, C.post, 0.9)
   for (let i = 0; i < 8; i++) {
     const a0 = Math.PI + (i / 8) * Math.PI
     const a1 = Math.PI + ((i + 1) / 8) * Math.PI
     const r = 6 * s
-    c.line(px + r + Math.cos(a0) * r, top + Math.sin(a0) * r, px + r + Math.cos(a1) * r, top + Math.sin(a1) * r, lw, COLOR.post, 0.9)
+    c.line(px + r + Math.cos(a0) * r, top + Math.sin(a0) * r, px + r + Math.cos(a1) * r, top + Math.sin(a1) * r, lw, C.post, 0.9)
   }
   const lx = px + 12 * s
   const ly = top + 8 * s
   const pulse = 0.8 + 0.2 * Math.sin(t * 2.2)
-  c.glow(lx, ly, 30 * s, COLOR.lantern, 0.55 * pulse)
-  c.ellipse(lx, ly, 3.6 * s, 5 * s, 0, COLOR.lantern, 1)
+  c.glow(lx, ly, 30 * s, C.lantern, 0.55 * pulse)
+  c.ellipse(lx, ly, 3.6 * s, 5 * s, 0, C.lantern, 1)
 }
