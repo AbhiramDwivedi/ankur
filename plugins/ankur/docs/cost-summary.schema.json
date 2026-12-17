@@ -8,7 +8,7 @@
   "properties": {
     "v": { "const": 1 },
     "at": { "description": "RFC 3339 time of the write.", "type": "string", "format": "date-time" },
-    "since": { "description": "plan.approvedAt as RFC 3339, or null when the plan has none.", "type": ["string", "null"] },
+    "since": { "description": "Start of the run window as RFC 3339: the newest `## Run <ts>` heading in decisions.md not after plan.approvedAt, else plan.approvedAt; null when neither exists. Rows before approval are crew `planning`.", "type": ["string", "null"] },
     "run": { "$ref": "#/$defs/amount" },
     "models": {
       "type": "array",

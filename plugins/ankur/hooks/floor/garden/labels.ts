@@ -30,17 +30,21 @@ export const clock = (iso: string): string => {
   return `${h % 12 === 0 ? 12 : h % 12}:${String(t.getMinutes()).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`
 }
 
-// The tallies of what got done, as words, the spend last.
-export function doneParts(v: FloorView): string[] {
+// Whether the run's spend counts from before the plan's approval (the cost summary counts from the run's start, its planning included).
+const withPlanning = (v: FloorView): boolean =>
+  v.cost !== null && v.cost.since !== null && v.approvedAt !== null && Date.parse(v.cost.since) < Date.parse(v.approvedAt)
+
+// The tallies of what got done, as words, the spend last. `planning`: the run has no crews yet, so no bloom count.
+export function doneParts(v: FloorView, planning = false): string[] {
   const merged = v.crews.filter(c => c.status === 'merged').length
   const dropped = v.crews.filter(c => c.status === 'dropped').length
   const qc = v.crews.filter(c => c.qc === 'PASS').length
   const t = TEXT.garden.tally
   const usd = v.cost?.run.usd ?? null
   return [
-    t.bloom(merged), qc > 0 ? t.qc(qc) : '', v.decisions.length > 0 ? t.decisions(v.decisions.length) : '',
+    planning ? '' : t.bloom(merged), qc > 0 ? t.qc(qc) : '', v.decisions.length > 0 ? t.decisions(v.decisions.length) : '',
     v.adrs.length > 0 ? t.adrs(v.adrs.length) : '', dropped > 0 ? t.composted(dropped) : '',
-    usd === null ? '' : t.spent(TEXT.dashboard.usd(usd)),
+    usd === null ? '' : planning ? t.spentPlanning(TEXT.dashboard.usd(usd)) : withPlanning(v) ? t.spentWithPlanning(TEXT.dashboard.usd(usd)) : t.spent(TEXT.dashboard.usd(usd)),
   ].filter(p => p !== '')
 }
 

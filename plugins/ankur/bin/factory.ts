@@ -154,7 +154,18 @@ export async function main(argv: string[]): Promise<{ body: Obj; code: number }>
     const argv2 = command === 'decision-reply' ? positionalsToFlags(rest, ['id', 'reply']) : command === 'resolve' || command === 'mark-applied' ? positionalsToFlags(rest, ['id']) : rest
     const flags = parseFlags(argv2)
     await attach(command as string, flags)
-    return { body: await fn(flags), code: 0 }
+    const body = await fn(flags)
+    // A plan-stage command that ran rewrites the run's cost summary (refreshPlanStage in cost.ts), so the floor shows the planning's
+    // spend before any crew starts. It never fails the command and adds nothing to what it prints; cost.ts loads only for these.
+    if (['decide', 'plan-args', 'plan-write', 'plan-check', 'approve'].includes(command as string) && typeof flags.dir === 'string' && path.isAbsolute(flags.dir)) {
+      try {
+        const { refreshPlanStage } = await import('./cost.ts')
+        refreshPlanStage(flags.dir, typeof flags.repo === 'string' ? flags.repo : undefined, command as string)
+      } catch {
+        // a summary that cannot be written leaves the last one; the next crew start or plan-stage command writes it
+      }
+    }
+    return { body, code: 0 }
   } catch (e) {
     if (e instanceof CliError) return { body: e.body, code: e.code }
     return { body: { error: e instanceof Error ? e.message : String(e) }, code: 2 }

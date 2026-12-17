@@ -7,6 +7,8 @@ import { TEXT } from '../text.ts'
 import { frameOf, type Size } from './frame.ts'
 import { BURST_SECONDS, gardenOf } from './scene.ts'
 import { cut, doneParts, phaseTone, phaseWord, slots, stageWidth, clock } from './labels.ts'
+import { setupOf } from '../setup.ts'
+import { setup } from '../view/setup.tsx'
 
 // The key of the garden's picture: register.tsx blits frames to it.
 export const GARDEN_KEY = 'garden'
@@ -49,9 +51,13 @@ export function garden(el: El, d: PaneData, k: PaneCalls) {
     <Box flexDirection="row">
       {row.map(({ plant, width }) => (
         <Box key={`gn${plant.slug}`} width={width} flexShrink={0} justifyContent="center">
-          <Button key={`garden${plant.slug}`} plain onPress={() => k.onOpenCrew(plant.slug)}>
-            <Text bold={plant.slug === d.expanded} wrap="truncate-end">{cut(plant.slug, width - 1)}</Text>
-          </Button>
+          {plant.planning === true
+            ? <Text wrap="truncate-end">{cut(plant.slug, width - 1)}</Text>
+            : (
+              <Button key={`garden${plant.slug}`} plain onPress={() => k.onOpenCrew(plant.slug)}>
+                <Text bold={plant.slug === d.expanded} wrap="truncate-end">{cut(plant.slug, width - 1)}</Text>
+              </Button>
+            )}
         </Box>
       ))}
     </Box>
@@ -71,14 +77,16 @@ export function garden(el: El, d: PaneData, k: PaneCalls) {
         const width = stageWidth(st, size.columns)
         return (
           <Box key={`gs${i}`} width={width} flexShrink={0} paddingLeft={1}>
-            <Text dimColor wrap="truncate-end">{cut(TEXT.garden.stage(st.stage, st.state), width - 2)}</Text>
+            <Text dimColor wrap="truncate-end">{cut(g.planning === true ? TEXT.garden.planningStage : TEXT.garden.stage(st.stage, st.state), width - 2)}</Text>
           </Box>
         )
       })}
     </Box>
   )
-  const parts = doneParts(v)
+  const parts = doneParts(v, g.planning === true)
   const needs = v.needs
+  // a run that is planning: what its main session is doing, under the shoots of its agents
+  const pre = g.planning === true ? setupOf(v) : null
   return (
     <Box flexDirection="column">
       {picture}
@@ -86,15 +94,18 @@ export function garden(el: El, d: PaneData, k: PaneCalls) {
       {phases}
       {stages}
       <Text> </Text>
+      {pre !== null && setup(el, d, pre)}
+      {pre !== null && <Text> </Text>}
       {g.done
         ? <Text bold color={TONE.done}>{TEXT.garden.allBloom}</Text>
         : (
           <Text>
-            <Text bold>{TEXT.garden.doneHead}</Text>
-            {v.approvedAt !== null && <Text dimColor>{'  '}{TEXT.garden.tally.since(clock(v.approvedAt))}</Text>}
+            <Text bold>{pre !== null ? TEXT.garden.soFarHead : TEXT.garden.doneHead}</Text>
+            {pre === null && v.approvedAt !== null && <Text dimColor>{'  '}{TEXT.garden.tally.since(clock(v.approvedAt))}</Text>}
+            {pre !== null && v.cost !== null && v.cost.since !== null && <Text dimColor>{'  '}{TEXT.garden.tally.sinceStart(clock(v.cost.since))}</Text>}
           </Text>
         )}
-      <Text wrap="wrap">{parts.join('  ·  ')}</Text>
+      {parts.length > 0 ? <Text wrap="wrap">{parts.join('  ·  ')}</Text> : <Text dimColor>{TEXT.garden.tally.nothingYet}</Text>}
       {needs.length > 0 && (
         <Box flexDirection="column" marginTop={1}>
           <Text bold color={TONE.attention}>{GLYPH.need} {TEXT.garden.needs(needs.length)}</Text>
@@ -104,7 +115,7 @@ export function garden(el: El, d: PaneData, k: PaneCalls) {
         </Box>
       )}
       <Box marginTop={1} flexDirection="column">
-        <Text dimColor wrap="wrap">{TEXT.garden.hint}  {TEXT.garden.legend}</Text>
+        <Text dimColor wrap="wrap">{pre !== null ? TEXT.garden.legend : `${TEXT.garden.hint}  ${TEXT.garden.legend}`}</Text>
       </Box>
     </Box>
   )

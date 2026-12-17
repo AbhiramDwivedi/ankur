@@ -3,7 +3,7 @@
 // No price is written here: prices come from the client's `pricing` config. Imports node: builtins and relative paths only, and never factory.ts
 // (its top-level await would make an import cycle).
 
-import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, readdirSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { absDirOf, budgetRaises } from './inbox.ts'
 import { CREW_NAME_PREFIXES } from './names.ts'
@@ -20,6 +20,8 @@ type SweepOpts = { platform?: NodeJS.Platform; waitMs?: number; summary?: 'alway
 const CHUNK = 4 * 1024 * 1024 // a transcript is read in chunks of this size, each cut at its last newline
 const MAIN = 'main'
 const UNATTRIBUTED = 'unattributed'
+// The summary's line for the spend before the plan's approval that no crew owns: the PM, the design engineer, the checkers.
+export const PLANNING = 'planning'
 
 // ==== sweep ====
 
@@ -439,6 +441,23 @@ export const approvedSince = (plan: Obj | null): number | undefined => {
   return Number.isFinite(t) ? t : undefined
 }
 
+/**
+ * When the run started, in ms: the newest `## Run <start>` heading of D/decisions.md (`factory decide --run`, the run's first step)
+ * that is not after the plan's approval, else the approval; undefined when neither says. The cost summary counts from it, so the
+ * spend of the planning (the PM, the design engineer, the checkers) is in the run's. Budgets and `factory cost` keep approvedSince.
+ */
+export function runSince(dir: string, plan: Obj | null): number | undefined {
+  const approved = approvedSince(plan)
+  let log = ''
+  try {
+    log = readFileSync(`${flat(dir)}/decisions.md`, 'utf8')
+  } catch {
+    log = ''
+  }
+  const starts = [...log.matchAll(/^## Run (\S+)/gm)].map((m) => Date.parse(m[1] ?? '')).filter((n) => Number.isFinite(n) && (approved === undefined || n <= approved))
+  return starts.length > 0 ? Math.max(...starts) : approved
+}
+
 /** Whether a budget holds the crew `slug` (null: the session, for queue-next) of `plan`. */
 export function budgetVerdict(dir: string, repo: string, plan: Obj | null, slug: string | null): BudgetVerdict {
   const cfg = runConfigOf(repo)
@@ -518,30 +537,54 @@ function roleOfName(name: string | undefined, crew: string): string {
   return n === '' ? 'agent' : n
 }
 
+// The role of a planning agent: its recorded name, else its agent type without the plugin in front (`ankur:design-engineer` is
+// `design-engineer`), else `agent`; the main thread is `main`.
+function planningRole(id: string | null, name: string | undefined, type: string | undefined): string {
+  if (id === null) return MAIN
+  const n = (name ?? '').replace(/-\d+$/, '')
+  if (n !== '') return n
+  const t = (type ?? '').replace(/^[^:]*:/, '')
+  return t === '' ? 'agent' : t
+}
+
 /**
- * The run's spend by crew, role and model over the run window (approvedSince, the window `factory cost` uses for `run`), rebuilt whole from usage.jsonl.
- * Attribution is `attributor`'s, once per agent (it can read a brief from disk); a spawn count is the number of distinct agent ids in a crew and role.
- * A level that holds any unpriced row has usd null (sumOf), never 0.
+ * The run's spend by crew, role and model over the run window (runSince: from the run's `## Run` heading, so the planning counts),
+ * rebuilt whole from usage.jsonl. Attribution is `attributor`'s, once per agent (it can read a brief from disk); a row before the
+ * plan's approval that no crew owns (the main thread, the design engineer, the checkers) is the `planning` line. A spawn count is the
+ * number of distinct agent ids in a crew and role. A level that holds any unpriced row has usd null (sumOf), never 0.
  */
 function summaryOf(dir: string, repo: string, usage: Obj[], transcripts: Transcript[], platform: NodeJS.Platform): Obj {
   const pricing = runConfigOf(repo).pricing
   const plan = planOf(dir)
-  const since = approvedSince(plan)
+  const since = runSince(dir, plan)
+  const approved = approvedSince(plan)
   const rows = since === undefined ? [] : usage.filter((r) => Date.parse(String(r.ts)) >= since)
-  const of = attributor(dir, repo, slugsOf(plan), platform, transcripts)
+  const slugs = slugsOf(plan)
+  const of = attributor(dir, repo, slugs, platform, transcripts)
+  // a plan crew named `planning` keeps its name: the planning line then takes another
+  const planning = slugs.includes(PLANNING) ? `${PLANNING}-stage` : PLANNING
   const names = new Map<string, string | undefined>()
+  const types = new Map<string, string>()
   for (const e of readJsonl(`${flat(dir)}/events.jsonl`).rows) if (e.event === 'spawn' && typeof e.agentId === 'string' && typeof e.agent === 'string') names.set(e.agentId, e.agent)
-  for (const a of transcripts) if (a.agentId !== null) names.set(a.agentId, nameOfMeta(a.meta) ?? names.get(a.agentId))
+  for (const a of transcripts) {
+    if (a.agentId === null) continue
+    names.set(a.agentId, nameOfMeta(a.meta) ?? names.get(a.agentId))
+    if (isObj(a.meta) && typeof a.meta.agentType === 'string') types.set(a.agentId, a.meta.agentType)
+  }
   const placed = new Map<string, { crew: string; role: string }>()
   const byCrew = new Map<string, Map<string, Tally & { ids: Set<string> }>>()
   const byModel = new Map<string, Tally>()
   const run: Tally = { tokens: 0, usd: 0 }
   for (const r of rows) {
     const id = r.agentId === null || r.agentId === undefined ? null : String(r.agentId)
-    let at = placed.get(id ?? '')
+    // the main thread runs both before and after the approval, so its place is decided per row; an agent's once
+    const before = approved === undefined || Date.parse(String(r.ts)) < approved
+    let at = id === null && before ? { crew: planning, role: MAIN } : placed.get(id ?? '')
     if (at === undefined) {
       const crew = of(r)
-      at = { crew, role: id === null ? MAIN : roleOfName(names.get(id) ?? (typeof r.agent === 'string' ? r.agent : undefined), crew) }
+      const name = id === null ? undefined : names.get(id) ?? (typeof r.agent === 'string' ? r.agent : undefined)
+      at = id !== null && before && (crew === MAIN || crew === UNATTRIBUTED) ? { crew: planning, role: planningRole(id, name, types.get(id)) }
+        : { crew, role: id === null ? MAIN : roleOfName(name, crew) }
       placed.set(id ?? '', at)
     }
     const roles = byCrew.get(at.crew) ?? new Map()
@@ -564,7 +607,7 @@ function summaryOf(dir: string, repo: string, usage: Obj[], transcripts: Transcr
   return {
     v: 1,
     at: new Date().toISOString(),
-    since: since === undefined ? null : plan?.approvedAt,
+    since: since === undefined ? null : since === approved ? plan?.approvedAt : new Date(since).toISOString(),
     run: { tokens: run.tokens, usd: since === undefined ? null : run.usd },
     models: models.map((m) => ({ model: m.name, tokens: m.tokens, usd: m.usd })),
     crews: crews.map((c) => ({ crew: c.name, tokens: c.tokens, usd: c.usd, roles: c.roles.map((r) => ({ role: r.name, spawns: r.spawns, tokens: r.tokens, usd: r.usd })) })),
@@ -632,6 +675,39 @@ export function refreshSummary(dir: string, repo: string): { summaryError?: stri
     if (e instanceof StoreBusy) return {}
     throw e
   }
+}
+
+// The planning has no crew start or finish to rewrite the summary, so the plan-stage commands do (factory.ts main, after the command
+// ran): at most once a minute, but always at the plan's write and approval, so the floor shows the planning's spend while it happens.
+export const PLAN_STAGE_COMMANDS: readonly string[] = ['decide', 'plan-args', 'plan-write', 'plan-check', 'approve']
+const PLAN_STAGE_ALWAYS: readonly string[] = ['plan-write', 'approve']
+const PLAN_STAGE_EVERY_MS = 60_000
+
+/** The repo of an ankur dir laid out as `<repo>/.git/ankur/<sid>` (the main checkout's common dir), else undefined. */
+export function repoOfRunDir(dir: string): string | undefined {
+  const parts = flat(dir).replace(/\/+$/, '').split('/')
+  if (parts.length < 4 || parts.at(-3) !== '.git' || parts.at(-2) !== 'ankur' || (parts.at(-1) ?? '') === '') return undefined
+  return parts.slice(0, -3).join('/')
+}
+
+/** After a plan-stage command: sweeps and rewrites D/cost-summary.json unless it was written less than a minute ago (plan-write and
+ * approve always rewrite it). Skips a dir with no repo to price by or no transcript to read, and a busy usage lock (refreshSummary).
+ * Returns whether it swept. */
+export function refreshPlanStage(dir: string, repo: string | undefined, command: string, now: number = Date.now()): boolean {
+  if (!PLAN_STAGE_COMMANDS.includes(command)) return false
+  const d = flat(dir)
+  const r = repo === undefined || repo === '' ? repoOfRunDir(d) : flat(repo)
+  if (r === undefined || !existsSync(d)) return false
+  if (!PLAN_STAGE_ALWAYS.includes(command)) {
+    try {
+      if (now - statSync(`${d}/${SUMMARY_FILE}`).mtimeMs < PLAN_STAGE_EVERY_MS) return false
+    } catch {
+      // no summary yet: write the first
+    }
+  }
+  if (runTranscripts(d).list.length === 0) return false
+  refreshSummary(d, r)
+  return true
 }
 
 /** The crew's spend in USD, or null with the reason it can't be priced. The sweep it makes rewrites the cost summary too (a crew finish); a failure to is `summaryError`. */

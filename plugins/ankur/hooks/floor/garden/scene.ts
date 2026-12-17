@@ -3,8 +3,10 @@
 // QC passes, a bloom once merged, frost while it is stuck, a composted mound once dropped. Leaves take the colour of the
 // model each agent ran on. The sky lightens toward dawn as crews merge, and the sun rises over the summit when the run
 // is done. A row of stones under the grass is what got done: lit for merged or passed work, dim for work still ahead.
+// Before the plan is approved and while it has no crews, the hillside holds the planning instead: a shoot per ankur agent the
+// main session runs (the design engineer, the checkers), and the plan itself as a seed, a bud once it waits for approval.
 // Pure functions of the view: no `$`, no clock (the time comes in as `t`).
-import type { CrewView, FloorView } from '../types.ts'
+import type { CrewView, FloorView, SetupView } from '../types.ts'
 import { Canvas, hex, mix, type Rgb } from './canvas.ts'
 
 export type Phase = 'seed' | 'growing' | 'bud' | 'red' | 'bloom' | 'composted' | 'frozen'
@@ -27,6 +29,8 @@ export interface PlantSpot {
   stuckMinutes: number | null
   // an inbox item waits on this crew: a lantern hangs beside it
   lantern: boolean
+  // a plant of the planning (an agent, or the plan), not a crew: its name opens nothing
+  planning?: true
 }
 
 export interface StageSpot { stage: number | null; x0: number; x1: number; ground: number; state: 'bloom' | 'growing' | 'ahead' }
@@ -39,6 +43,8 @@ export interface Garden {
   // merged or dropped crews over all: the dawn
   progress: number
   done: boolean
+  // the run is still planning: the plants are its agents and the plan, on one step
+  planning?: true
 }
 
 export type Family = 'opus' | 'sonnet' | 'haiku' | 'fable' | 'other'
@@ -92,8 +98,40 @@ export function growthOf(c: CrewView): number {
 const needsCrew = (v: FloorView, slug: string): boolean =>
   v.needs.some(n => n.ref === slug || n.title.includes(slug) || n.detail.includes(slug))
 
+// The most shoots the planning step holds: past it the oldest agents are left out, the plan always shows.
+const PLANNING_MAX = 6
+// The name under the plan's own plant.
+export const PLAN_PLANT = 'the plan'
+
+// A plant's name in words: `ankur:design-engineer` reads design engineer, as the setup lines write it.
+const agentWords = (type: string): string => type.replace(/^[a-z0-9-]+:/, '').replace(/-/g, ' ')
+
+// The planning as a garden: one step, a growing shoot per agent at work (newest kept), and the plan, a seed while it is drafted and a
+// bud once it waits for approval. A question waiting on the client hangs a lantern by the plan.
+export function planningOf(s: SetupView): Garden {
+  const agents = s.agents.slice(-(PLANNING_MAX - 1))
+  const named = new Map<string, number>()
+  const list: Omit<PlantSpot, 'x' | 'x0' | 'x1' | 'ground'>[] = agents.map(a => {
+    const words = agentWords(a.type)
+    const n = (named.get(words) ?? 0) + 1
+    named.set(words, n)
+    const fam = family(a.model)
+    return { slug: n === 1 ? words : `${words} ${n}`, stage: null, phase: 'growing', growth: 0.5, models: fam === null ? [] : [fam], stuckMinutes: null, lantern: false, planning: true }
+  })
+  list.push({
+    slug: PLAN_PLANT, stage: null, phase: s.stage === 'approval' ? 'bud' : 'seed', growth: 0, models: [], stuckMinutes: null,
+    lantern: s.asking !== null || s.stage === 'approval', planning: true,
+  })
+  const w = 1 - SUMMIT
+  const slot = w / list.length
+  const plants = list.map((p, i) => ({ ...p, x: slot * (i + 0.5), x0: slot * i, x1: slot * (i + 1), ground: BASE_GROUND }))
+  return { plants, stages: [{ stage: null, x0: 0, x1: w, ground: BASE_GROUND, state: 'growing' }], summit: 1 - SUMMIT / 2, progress: 0, done: false, planning: true }
+}
+
 // Where everything stands: the steps, the plants on them and the summit, as shares of the picture.
 export function gardenOf(v: FloorView): Garden {
+  // a run that is planning and has no crews yet grows its planning
+  if (v.source === 'run' && v.finishedAt === null && v.crews.length === 0 && v.setup !== undefined && v.setup !== null) return planningOf(v.setup)
   const by = new Map<number | null, CrewView[]>()
   for (const c of v.crews) {
     const list = by.get(c.stage) ?? []

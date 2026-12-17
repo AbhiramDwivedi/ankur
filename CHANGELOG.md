@@ -2,6 +2,15 @@
 
 Newest first. The [README](README.md) covers what Ankur does and how to use it. The plugin was called truss before 0.36.0 and foundry before 0.12.0; entries below 0.36.0 use the old names. <!-- ankur-allow-truss --> Since 0.27.0, every entry uses the role names of the project manager rename: the project manager leads a crew, and the program manager (PM) is the main session.
 
+## 0.49.5 (2026-12-17)
+
+The floor shows what a run spends while it is still planning, and the Garden draws the planning work.
+
+- **The floor counts planning spend.** Before, the floor's spend said nothing was recorded until the plan was approved, though the client brief, the design engineer and the plan draft had already run paid agents. Now spend counts from the start of the run: what the plan stage spent is its own `planning` line, by role, and it updates after each planning step, so it shows before any crew starts. `factory cost` and budgets still count the run from plan approval.
+- **The Garden grows during planning.** Before, the Garden tab showed only the setup lines until the plan was approved. Now it draws a shoot for each agent working on the plan and a seed for the plan, which turns into a bud once the plan waits for your approval, with the spend so far under it.
+
+Update with `claude plugin marketplace update ankur`, then `claude plugin update ankur@ankur`, then restart Claude Code.
+
 ## 0.49.4 (2026-12-16)
 
 The floor counts a QC round only when the code changed, so a crew's QC rounds on the floor match the fix rounds it went through.
