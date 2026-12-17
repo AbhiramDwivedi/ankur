@@ -21,13 +21,15 @@ export function sceneRows(rows: number | undefined): number {
   return Math.max(SCENE_MIN_ROWS, Math.min(SCENE_MAX_ROWS, (rows ?? SCENE_MAX_ROWS + BELOW_ROWS) - BELOW_ROWS))
 }
 
-// What one draw of the garden needs beyond the view: the time for the motion, and the burst of a crew that just bloomed.
-export function paintOf(d: Pick<PaneData, 'bloomed' | 'nowMs' | 'expanded'>) {
+// What one draw of the garden needs beyond the view: the time for the motion, the burst of a crew that just bloomed, and
+// whether it is the night garden or the day one.
+export function paintOf(d: Pick<PaneData, 'bloomed' | 'nowMs' | 'expanded' | 'look'>) {
   const age = d.bloomed === null ? null : (d.nowMs - d.bloomed.at) / 1000
   return {
     t: d.nowMs / 1000,
     bloomed: d.bloomed !== null && age !== null && age >= 0 && age < BURST_SECONDS ? { slug: d.bloomed.slug, age } : null,
     selected: d.expanded,
+    look: d.look ?? 'dark',
   }
 }
 

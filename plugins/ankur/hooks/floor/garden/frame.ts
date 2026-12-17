@@ -1,7 +1,7 @@
 // One frame of the garden for the terminal: RGBA pixels for an Image, or half-block cells for a Raster where the terminal
 // shows no images. The cell picture is its own small pixel-art painting of the same scene (cellWords), not the big one shrunk. The render hook draws the first frame; the animation tick blits the next ones at the same size.
-import type { Pictures } from '../types.ts'
-import { COLOR, LEAF, paint, type Garden, type Paint } from './scene.ts'
+import type { Look, Pictures } from '../types.ts'
+import { COLORS, LEAVES, paint, type Garden, type Paint } from './scene.ts'
 import { base64, mix, type Rgb } from './canvas.ts'
 
 // The most pixels one picture holds: four bytes each stays well under the engine's 2 MiB for an Image, and a frame paints fast.
@@ -47,11 +47,12 @@ const SKY_BANDS = 5
 // that would land on a sky band's colour moves a step off it, so the hills keep their outline at every hour.
 export interface CellPalette { all: Rgb[]; sky: Rgb[]; ground: Rgb[] }
 
-export function cellPalette(g: Garden): CellPalette {
+export function cellPalette(g: Garden, look: Look = 'dark'): CellPalette {
+  const C = COLORS[look]
   const dawn = g.done ? 1 : g.progress
-  const top = mix(COLOR.nightTop, COLOR.dawnTop, dawn)
-  const mid = mix(COLOR.nightMid, COLOR.dawnMid, dawn)
-  const low = mix(COLOR.nightLow, COLOR.dawnLow, dawn * 0.85)
+  const top = mix(C.nightTop, C.dawnTop, dawn)
+  const mid = mix(C.nightMid, C.dawnMid, dawn)
+  const low = mix(C.nightLow, C.dawnLow, dawn * 0.85)
   const sky: Rgb[] = []
   for (let i = 0; i < SKY_BANDS; i++) {
     const t = (i + 0.5) / SKY_BANDS
@@ -59,18 +60,18 @@ export function cellPalette(g: Garden): CellPalette {
     if (!sky.some(q => same(q, c))) sky.push(c)
   }
   const hills: Rgb[] = []
-  for (const h of [mix(COLOR.hillFar, COLOR.hillFarDawn, dawn), mix(COLOR.hillNear, COLOR.hillNearDawn, dawn)]) {
+  for (const h of [mix(C.hillFar, C.hillFarDawn, dawn), mix(C.hillNear, C.hillNearDawn, dawn)]) {
     let c = onGrid(h)
     // step a hill off any sky band or the other hill, lighter first, so it never melts into them
     for (let n = 1; [...sky, ...hills].some(q => same(q, c)) && n < 8; n++) c = offGrid(onGrid(h), n % 2 === 1 ? (n + 1) / 2 : -n / 2)
     hills.push(c)
   }
-  const ground = [...hills, onGrid(COLOR.soil), onGrid(COLOR.bed)]
+  const ground = [...hills, onGrid(C.soil), onGrid(C.bed)]
   const own = [
-    COLOR.grass, COLOR.wall, COLOR.slab, COLOR.stem, COLOR.stemFrozen, COLOR.frost, COLOR.petal,
-    COLOR.petalEdge, COLOR.heart, COLOR.bud, COLOR.red, COLOR.shoot, COLOR.seed, COLOR.mound, COLOR.compost, COLOR.cross,
-    COLOR.lantern, COLOR.post, COLOR.firefly, COLOR.stoneBloom, COLOR.stoneBud, COLOR.stoneFrozen, COLOR.stoneRed,
-    COLOR.stoneAhead, COLOR.sun, COLOR.dawnGlow, COLOR.star, ...Object.values(LEAF),
+    C.grass, C.wall, C.slab, C.stem, C.stemFrozen, C.frost, C.petal,
+    C.petalEdge, C.heart, C.bud, C.red, C.shoot, C.seed, C.mound, C.compost, C.cross,
+    C.lantern, C.post, C.firefly, C.stoneBloom, C.stoneBud, C.stoneFrozen, C.stoneRed,
+    C.stoneAhead, C.sun, C.dawnGlow, C.star, C.mark, ...Object.values(LEAVES[look]),
   ].map(onGrid)
   const all: Rgb[] = []
   for (const c of [...sky, ...ground, ...own]) if (!all.some(q => same(q, c))) all.push(c)
@@ -100,6 +101,7 @@ export function nearest(c: Rgb, palette: Rgb[]): Rgb {
 }
 
 // Stars, as text in the cells of open sky: a dot for most, a plus for the bright few, fewer toward dawn and none near the summit.
+// The day garden has none.
 const STAR = { dim: 0x00b7, bright: 0x2b } as const
 const STAR_EVERY = 28
 
@@ -120,7 +122,8 @@ export function cellWords(g: Garden, size: Size, p: Paint): Uint32Array {
   const W = columns * k
   const H = rows * 2 * k
   const c = paint(g, W, H, { ...p, grain: k, stars: false })
-  const pal = cellPalette(g)
+  const look = p.look ?? 'dark'
+  const pal = cellPalette(g, look)
   const n = pal.all.length
   const key = (q: Rgb): number => (q[0] << 16) | (q[1] << 8) | q[2]
   const keys = pal.all.map(key)
@@ -200,10 +203,10 @@ export function cellWords(g: Garden, size: Size, p: Paint): Uint32Array {
       const o = (y * columns + x) * 3
       const cell = y * columns + x
       const open = ti === bi && isSky[ti] === 1
-      const star = open && y < rows * 0.6 && Math.abs(x - summitX) > columns * 0.12 ? starAt(cell, dawn, p.t) : null
+      const star = open && look === 'dark' && y < rows * 0.6 && Math.abs(x - summitX) > columns * 0.12 ? starAt(cell, dawn, p.t) : null
       if (star !== null) {
         words[o] = star
-        words[o + 1] = key(onGrid(mix(COLOR.star, pal.all[ti], star === STAR.dim ? 0.35 : 0)))
+        words[o + 1] = key(onGrid(mix(COLORS.dark.star, pal.all[ti], star === STAR.dim ? 0.35 : 0)))
         words[o + 2] = top
       } else {
         words[o] = open ? SPACE : UPPER_HALF

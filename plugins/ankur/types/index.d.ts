@@ -116,6 +116,8 @@ export type ReadLate = { message: string; goodAt: number }
 
 // How the garden draws its picture: pixels where the terminal shows images, half-block cells where it does not.
 export type Pictures = 'image' | 'cells'
+// Which garden the picture draws: the night garden for a dark terminal, the day garden for a light one.
+export type Look = 'dark' | 'light'
 // A crew that merged while the floor watched, and when (ms): the garden bursts its petals and the toast says so.
 export type Bloomed = { slug: string; at: number }
 
@@ -137,6 +139,7 @@ declare module 'claude-code' {
       readLate: Shaped<ReadLate | null>
       pictures: Shaped<Pictures>
       bloomed: Shaped<Bloomed | null>
+      look: Shaped<Look>
     }
   }
 }
