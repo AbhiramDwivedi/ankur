@@ -2,6 +2,15 @@
 
 Newest first. The [README](README.md) covers what Ankur does and how to use it. The plugin was called truss before 0.36.0 and foundry before 0.12.0; entries below 0.36.0 use the old names. <!-- ankur-allow-truss --> Since 0.27.0, every entry uses the role names of the project manager rename: the project manager leads a crew, and the program manager (PM) is the main session.
 
+## 0.49.8 (2026-12-18)
+
+The floor's Spend stays about a minute fresh, and shows dollars with no setup.
+
+- **Spend refreshes about once a minute.** While a run is active, a small script on the hooks' heartbeat rewrites the spend summary about once a minute, so the floor no longer waits for a crew to start or merge, or for a `factory cost` command. It runs only after recent activity in the session, never overlaps itself, and gives up after 45 seconds. It is a plain script, not an agent, so it costs no tokens.
+- **Spend is priced at Anthropic's list prices.** Ankur now ships the list prices of the current Claude models (checked 2026-12-17 on Anthropic's pricing page), including fast mode and Haiku 5.5's long-prompt rate, so the floor, `factory cost`, budgets and the retro show dollars without a `pricing` table in `.claude/ankur.json`. A `pricing` table still wins for every model it names, so negotiated or partner prices stay yours to set. A model the list doesn't name still shows as not priced.
+
+Update with `claude plugin marketplace update ankur`, then `claude plugin update ankur@ankur`, then restart Claude Code.
+
 ## 0.49.7 (2026-12-17)
 
 With the `Auto (match terminal)` theme, the Garden follows the computer's light or dark mode.

@@ -25,7 +25,7 @@ export const TEXT = {
     notPriced: 'not priced',
     plusNotPriced: (amount: string) => `${amount} + not priced`,
     noUsage: 'No usage yet',
-    spendNone: 'Spend not recorded yet. The cost meter writes it at the next planning step or crew start.',
+    spendNone: 'Spend not recorded yet. The floor sweeps it about once a minute while the session works.',
     tok: 'tok',
     total: 'Total',
     rollup: (n: number) => `+${n} crews`,

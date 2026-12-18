@@ -27,6 +27,8 @@ export const EVENT_BACKLOG_MAX = 200
 export const STALL_MS = 15 * 60_000
 // the stall check timer period
 export const HEARTBEAT_MS = 60_000
+// longest one spend refresh (`bin/cost-refresh.ts`, run on the heartbeat) may take before the engine stops it
+export const COST_REFRESH_RUN_MS = 45_000
 // wake this long after a usage window's resetsAt
 export const RESET_GRACE_MS = 2 * 60_000
 // most blocks per project manager per stop streak
@@ -2635,6 +2637,8 @@ async function stallCheck($: $, state: State) {
 // session.start in the same module replaces each, so there is never more than one of either.
 type Wakes = {
   heartbeat?: Timer
+  // the spend refresh timer, on the heartbeat's period but its own, so a slow refresh never holds up a stall check
+  cost?: Timer
   // a stall check is under way; the next period skips rather than overlap it
   checking: boolean
   // the limit-reset timer and the resetsAt it is for
@@ -2643,6 +2647,42 @@ type Wakes = {
   fired: Set<string>
   // limit-reset work runs one step at a time, so two triggers for one reset never both arm
   work: Promise<unknown>
+  // a spend refresh is under way; the next period skips rather than start a second
+  costing?: boolean
+  // when the last spend refresh started, on the engine clock
+  costAt?: number
+}
+
+// The newest activity this module saw: the main session's or any agent's tool call or model request. Spend only grows with
+// model requests, so the heartbeat refreshes the spend only after one.
+export function lastActiveOf(state: { mainActive?: number; activity: Map<string, number> }): number | undefined {
+  let last = state.mainActive
+  for (const at of state.activity.values()) if (last === undefined || at > last) last = at
+  return last
+}
+
+// Whether the heartbeat refreshes the run's spend: something was active since the last refresh started (or there was none).
+export function costRefreshDue(lastActive: number | undefined, costAt: number | undefined): boolean {
+  return lastActive !== undefined && (costAt === undefined || lastActive > costAt)
+}
+
+// The argv of one spend refresh: the run dir, and the repo only for a workspace session, whose run dir is not inside the repo.
+export function costRefreshArgv(plugin: string, dir: string, found: { repo: string; via: string } | undefined): string[] {
+  const argv = ['node', `${plugin}/bin/cost-refresh.ts`, '--dir', dir]
+  return found !== undefined && found.via === 'workspace' ? [...argv, '--repo', found.repo] : argv
+}
+
+// The floor's spend, kept about a minute fresh by a script, no model: once this session's folder is a run, each heartbeat after
+// some activity runs `bin/cost-refresh.ts`, which sweeps the transcripts and rewrites cost-summary.json. An idle session runs nothing.
+// A refresh that fails or times out changes nothing; the next active period tries again.
+async function costRefresh($: $, state: State, wakes: Wakes) {
+  if (!costRefreshDue(lastActiveOf(state), wakes.costAt)) return
+  if (!(await inRun($, state)) || state.runDir === undefined) return
+  const plugin = pluginDirOf()
+  if (plugin === undefined) return
+  wakes.costAt = await $.clock.now()
+  const argv = costRefreshArgv(plugin, state.runDir, await sessionRepo($))
+  await $.process.run(argv, { cwd: plugin, timeoutMs: COST_REFRESH_RUN_MS })
 }
 
 function startHeartbeat($: $, state: State, wakes: Wakes) {
@@ -2652,6 +2692,14 @@ function startHeartbeat($: $, state: State, wakes: Wakes) {
     wakes.checking = true
     void safely($, 'stall check', () => stallCheck($, state)).finally(() => {
       wakes.checking = false
+    })
+  })
+  wakes.cost?.cancel()
+  wakes.cost = $.clock.every(HEARTBEAT_MS, () => {
+    if (wakes.costing === true) return
+    wakes.costing = true
+    void safely($, 'spend refresh', () => costRefresh($, state, wakes)).finally(() => {
+      wakes.costing = false
     })
   })
 }
