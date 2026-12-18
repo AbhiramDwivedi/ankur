@@ -221,6 +221,17 @@
         "rev": { "type": "string", "minLength": 1 },
         "ids": { "type": "array", "items": { "$ref": "#/$defs/inboxId" } }
       }
+    },
+    "ltcHeld": {
+      "description": "D/ltc-held.json, written by an unattended approve --by auto. rev is the ltc-plan.json rev it was written for; ids are the surfaced inbox items; crews are the slugs whose merge waits for every id to be approved.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rev", "ids", "crews"],
+      "properties": {
+        "rev": { "type": "string", "minLength": 1 },
+        "ids": { "type": "array", "items": { "$ref": "#/$defs/inboxId" } },
+        "crews": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      }
     }
   }
 }

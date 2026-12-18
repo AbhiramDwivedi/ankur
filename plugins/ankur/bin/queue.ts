@@ -11,6 +11,7 @@ import { escalate } from './inbox.ts'
 import { runConfigOf, flat, git, isObj, listOf, need, readJson, readText, refuse, sharedDir, str, usage } from './core.ts'
 import { createExclusive, withLock, writeJsonAtomic } from './lock.ts'
 import { readEnv } from './names.ts'
+import { runFinished } from './run-end.ts'
 import { transcriptsOf } from './transcripts.ts'
 import type { Flags, Obj } from './core.ts'
 
@@ -292,7 +293,11 @@ function queueNext(f: Flags): Obj {
         writeJsonAtomic(itemPath(repo, it.id), it)
       }
     }
-    // A `running` item is held by its crews (unattended step 7); only a `claimed` one is handed back.
+    // A `running` item is held by its crews (unattended step 7). It comes back to its own session as an open run while the session's
+    // plan still has a crew that is neither merged nor dropped, so the session merges what the client has since approved before it
+    // claims new work into the same dir; with no plan, or every crew closed, the session goes on to the next new item.
+    const open = items.find((i) => i.state === 'running' && i.session === session && planOpen(dir))
+    if (open) return { ...open, open: true }
     const mine = items.find((i) => i.state === 'claimed' && i.session === session)
     if (mine) {
       mine.claimedAt = new Date(now).toISOString()
@@ -317,7 +322,20 @@ function queueNext(f: Flags): Obj {
     try { cur = readJson(file) } catch { /* corrupt file: the claim is already written, rewrite the file with the item id */ }
     writeJsonAtomic(file, { ...(isObj(cur) ? cur : {}), item: claimed.id })
   }
-  return { item: { id: claimed.id, title: claimed.title, text: claimed.text, source: claimed.source, url: claimed.url }, dataNotice: dataNotice(claimed.title, claimed.text) }
+  return { item: { id: claimed.id, title: claimed.title, text: claimed.text, source: claimed.source, url: claimed.url }, ...(claimed.open === true ? { open: true } : {}), dataNotice: dataNotice(claimed.title, claimed.text) }
+}
+
+// Whether the session dir's plan still has a crew that is neither merged nor dropped. No plan is not open; a plan that cannot be read
+// is, so a broken plan stops new work landing in its dir instead of being overwritten.
+function planOpen(dir: string): boolean {
+  const p = `${dir}/plan.json`
+  if (!existsSync(p)) return false
+  try {
+    const plan = JSON.parse(readFileSync(p, 'utf8'))
+    return Array.isArray(plan?.crews) && plan.crews.length > 0 && !runFinished(plan)
+  } catch {
+    return true
+  }
 }
 
 function queueSet(f: Flags): Obj {

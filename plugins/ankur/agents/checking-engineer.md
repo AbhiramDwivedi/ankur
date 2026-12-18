@@ -28,9 +28,9 @@ In an unattended run (`/ankur:run --next`), the PM gives you one queued item, fe
 
 - it names an outcome that can be checked;
 - it fits one workType;
-- it needs no design crew;
-- it adds no external service and no stored data shape;
 - it touches no production system.
+
+Design work, a new external service and a new or changed stored data shape never make an item ineligible: the run builds them, and the plan surfaces the service and the data shape to the client, whose approval the merge waits for.
 
 Answer with one line, and nothing else for the item:
 

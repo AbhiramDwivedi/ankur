@@ -133,14 +133,14 @@ function longTermItems(repo: string): Seen[] {
 const itemOf = (repo: string, id: string): Seen | undefined => longTermItems(repo).find((i) => i.id === id)
 
 // The id of the item for `ref`: an approved one wins, then an open or rejected one; otherwise a new item is escalated.
-function raise(repo: string, dir: string, ref: string, line: LtcLine, crews: string[]): string {
+function raise(repo: string, dir: string, ref: string, line: LtcLine, crews: string[], card: { onYes?: string; onNo?: string } = {}): string {
   const same = longTermItems(repo).filter((i) => i.ref === ref)
   const approved = same.find((i) => i.decision === 'approve')
   if (approved !== undefined) return approved.id
   const rejected = same.find((i) => i.decision === 'reject')
   if (rejected !== undefined) return rejected.id
   // an open item falls through: escalate dedupes on the ref and returns it
-  return escalate(repo, dir, { kind: KIND, title: `long-term cost: ${line.what}`, detail: `later: ${line.later}\nreversal: ${line.reversal}`, crews, ref, blocking: true, risk: `${line.later}; to undo it: ${line.reversal}` }).id
+  return escalate(repo, dir, { kind: KIND, title: `long-term cost: ${line.what}`, detail: `later: ${line.later}\nreversal: ${line.reversal}`, crews, ref, blocking: true, risk: `${line.later}; to undo it: ${line.reversal}`, ...card }).id
 }
 
 function decisionLine(dir: string, text: string): void {
@@ -172,25 +172,83 @@ export function ltcPlan(repo: string, dir: string, texts: string[], rev: string)
   return { ids }
 }
 
-/** The ids in D/ltc-plan.json that are open or rejected. A missing, corrupt or non-array plan refuses: it never opens the gate. */
-export function ltcPlanGate(repo: string, dir: string): string[] {
+// D/ltc-plan.json as plan-write left it. A missing, corrupt or non-array file refuses: it never opens a gate.
+function ltcPlanFile(dir: string): { rev: string; ids: string[] } {
   const p = `${dir}/ltc-plan.json`
   const bad = (why: string): CliError => refuse({ error: `long-term-cost: ltc-plan.json is ${why}; run plan-write to write it again` })
   if (!existsSync(p)) throw bad('missing')
-  let ids: unknown
+  let j: unknown
   try {
-    ids = JSON.parse(readFileSync(p, 'utf8')).ids
+    j = JSON.parse(readFileSync(p, 'utf8'))
   } catch {
     throw bad('unreadable')
   }
+  const ids = isObj(j) ? j.ids : undefined
   if (!Array.isArray(ids)) throw bad('not a list of ids')
-  return ids.map(String).filter((id) => {
+  return { rev: isObj(j) && typeof j.rev === 'string' ? j.rev : '', ids: ids.map(String) }
+}
+
+/** The ids in D/ltc-plan.json that are open or rejected. A missing, corrupt or non-array plan refuses: it never opens the gate. */
+export function ltcPlanGate(repo: string, dir: string): string[] {
+  return ltcPlanFile(dir).ids.filter((id) => {
     const it = itemOf(repo, id)
     return it === undefined || it.decision === null || it.decision === 'reject'
   })
 }
 
-/** Escalates a crew's QC lines and triggers; `refused` is set until each item is resolved approve. */
+/** The ids in D/ltc-plan.json the client rejected. */
+export function ltcPlanRejected(repo: string, dir: string): string[] {
+  return ltcPlanFile(dir).ids.filter((id) => itemOf(repo, id)?.decision === 'reject')
+}
+
+const HELD = 'ltc-held.json'
+
+/**
+ * Unattended plan approval: instead of stopping the run, surface what the plan needs the client for and hold the merges it
+ * concerns. `costs` are the plan's open long-term-cost ids (already in the inbox); when `clientTrigger` names why the plan's approval is
+ * `client`, one more blocking long-term-cost item is raised for it. `crews` are the crews whose merge waits until every one of those
+ * items is approved. Writes D/ltc-held.json as {rev, ids, crews}, tied to the plan revision of D/ltc-plan.json.
+ */
+export function ltcHoldPlan(repo: string, dir: string, opts: { costs: string[]; clientTrigger: string | null; crews: string[] }): { ids: string[]; crews: string[] } {
+  const { rev } = ltcPlanFile(dir)
+  const ids = [...opts.costs]
+  if (opts.clientTrigger !== null) {
+    const line: LtcLine = { what: opts.clientTrigger, later: 'a choice the plan needed you for, such as a new external service, a stored data shape, a broken principle or an open design disagreement', reversal: 'costly' }
+    const names = [...new Set(opts.crews)].join(', ')
+    const id = raise(repo, dir, `ltc:${sessionOf(dir)}:plan:${rev}:client`, line, opts.crews, {
+      onYes: `The built work of ${names} merges at the run's next tick, with no other ask`,
+      onNo: `${names} stays unmerged and the run goes to triage with its branches kept`,
+    })
+    if (!ids.includes(id)) ids.push(id)
+  }
+  const crews = [...new Set(opts.crews)]
+  writeJsonAtomic(`${dir}/${HELD}`, { rev, ids, crews })
+  return { ids, crews }
+}
+
+// The plan-level ids that hold `slug`'s merge (D/ltc-held.json), or [] when none do. A held file from an older plan revision no longer
+// holds; a corrupt one holds every crew, since its ids can't be read (fail closed).
+function heldIds(dir: string, slug: string): string[] | { refused: string } {
+  const p = `${dir}/${HELD}`
+  if (!existsSync(p)) return []
+  let j: unknown
+  try {
+    j = JSON.parse(readFileSync(p, 'utf8'))
+  } catch {
+    return { refused: `long-term-cost: ${HELD} is unreadable, so the plan's held merges are unknown; the client checks it by hand` }
+  }
+  if (!isObj(j) || !Array.isArray(j.ids) || !Array.isArray(j.crews)) return { refused: `long-term-cost: ${HELD} is not {rev, ids, crews}, so the plan's held merges are unknown; the client checks it by hand` }
+  let rev: string | null = null
+  try {
+    rev = ltcPlanFile(dir).rev
+  } catch {
+    rev = null // no readable ltc-plan.json: keep the hold
+  }
+  if (rev !== null && typeof j.rev === 'string' && j.rev !== rev) return []
+  return j.crews.map(String).includes(slug) ? j.ids.map(String) : []
+}
+
+/** Escalates a crew's QC lines and triggers; `refused` is set until each item, and each plan-level item that holds the crew (ltcHoldPlan), is resolved approve. */
 export function ltcCrewGate(repo: string, dir: string, slug: string, ctx: { qcText: string | null; base: string; head: string }): { refused?: string } {
   const sid = sessionOf(dir)
   let triggers: ReturnType<typeof ltcTriggers>
@@ -201,7 +259,9 @@ export function ltcCrewGate(repo: string, dir: string, slug: string, ctx: { qcTe
     throw e
   }
   const lines = [...(ctx.qcText === null ? [] : ltcLines(ctx.qcText).filter((l) => l.reversal !== 'cheap')), ...triggers]
-  const ids: string[] = []
+  const held = heldIds(dir, slug)
+  if (!Array.isArray(held)) return held
+  const ids: string[] = [...held]
   for (const line of lines) {
     const id = raise(repo, dir, `ltc:${sid}:${slug}:${sha12(line.what)}`, line, [slug])
     if (!ids.includes(id)) ids.push(id)
