@@ -1,11 +1,12 @@
 // Spend, budgets and the cost command (contract-025 section 4).
 // The meter is a sweep of the transcripts of every session that ran the run (sessionsOf) into D/usage.jsonl under the lock D/locks/usage; attribution to a crew is resolved at read time.
-// No price is written here: prices come from the client's `pricing` config. Imports node: builtins and relative paths only, and never factory.ts
+// No price is written here: prices come from the client's `pricing` config, else the list prices in list-prices.ts. Imports node: builtins and relative paths only, and never factory.ts
 // (its top-level await would make an import cycle).
 
 import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { absDirOf, budgetRaises } from './inbox.ts'
+import { LIST_PRICES, listKeyOf } from './list-prices.ts'
 import { CREW_NAME_PREFIXES } from './names.ts'
 import { runConfigOf, flat, isObj, need, parseLabel, readJson, str } from './core.ts'
 import { StoreBusy, createExclusive, readJsonl, withLock, writeJsonAtomic } from './lock.ts'
@@ -395,16 +396,29 @@ export function attributor(dir: string, repo: string, slugs: string[], platform:
 const RATES =['inputPerMTok', 'outputPerMTok', 'cacheReadPerMTok', 'cacheWrite5mPerMTok', 'cacheWrite1hPerMTok'] as const
 const ratesOk = (v: unknown): v is Record<(typeof RATES)[number], number> => isObj(v) && RATES.every((k) => typeof v[k] === 'number' && Number.isFinite(v[k]) && v[k] >= 0)
 
-// The rates for a model: the longest pricing key that is a prefix of its id, its fast rates for a fast row; null when there are none.
+// The rates for a model: the longest key of the repo's `pricing` that is a prefix of its id, else Anthropic's list price for that model
+// (`bin/list-prices.ts`), its fast rates for a fast row; null when neither prices it. The repo's table wins wherever it prices the
+// row, so a repo can set its own rates for any model; a row it leaves unpriced (a model it does not name, or a fast row with no `fast`
+// entry) falls back to the list price.
 // 0.29.0: a price may carry `longContext: {abovePromptTokens, <rates>}` (Claude Haiku 5.5 bills a request whose prompt is over
 // 100,000 tokens at higher rates). A row is one request, and its prompt is all its input tokens: in, cache reads and both cache
 // writes. A row over the threshold takes the longContext rates; a fast row never does (no model has both today).
 export function ratesFor(pricing: unknown, model: string, fast: boolean, prompt = 0): Record<(typeof RATES)[number], number> | null {
+  const own = tableRatesFor(pricing, model, fast, prompt)
+  if (own !== null) return own
+  const k = listKeyOf(model)
+  return k === undefined ? null : entryRates(LIST_PRICES[k], fast, prompt)
+}
+
+function tableRatesFor(pricing: unknown, model: string, fast: boolean, prompt: number): Record<(typeof RATES)[number], number> | null {
   if (!isObj(pricing)) return null
   let best: string | undefined
   for (const k of Object.keys(pricing)) if (model.startsWith(k) && (best === undefined || k.length > best.length)) best = k
-  if (best === undefined) return null
-  const p = pricing[best]
+  return best === undefined ? null : entryRates(pricing[best], fast, prompt)
+}
+
+// One price entry's rates for a row: its longContext rates past the threshold, its fast rates for a fast row, else the entry itself.
+function entryRates(p: unknown, fast: boolean, prompt: number): Record<(typeof RATES)[number], number> | null {
   const long = !fast && isObj(p) && isObj(p.longContext) ? p.longContext : undefined
   if (long !== undefined) {
     const above = long.abovePromptTokens
@@ -682,6 +696,21 @@ export function refreshSummary(dir: string, repo: string): { summaryError?: stri
 export const PLAN_STAGE_COMMANDS: readonly string[] = ['decide', 'plan-args', 'plan-write', 'plan-check', 'approve']
 const PLAN_STAGE_ALWAYS: readonly string[] = ['plan-write', 'approve']
 const PLAN_STAGE_EVERY_MS = 60_000
+
+/** The floor's own refresh (`bin/cost-refresh.ts`, run by the hooks' one-minute heartbeat while the session is active): sweeps and
+ * rewrites D/cost-summary.json, so the floor's spend is never more than about a minute behind. The repo is the one the dir sits in
+ * (`<repo>/.git/ankur/<sid>`), else --repo (a workspace session's run dir lives outside the repo). Skips a dir with no transcript, and
+ * a busy usage lock (the sweep that holds it writes the summary). Prints only whether it swept. */
+export function costRefreshOf(f: Flags): Obj {
+  const dir = flat(absDirOf(need(f, 'dir')))
+  const given = str(f, 'repo')
+  const repo = repoOfRunDir(dir) ?? (given === undefined || given === '' ? undefined : flat(given))
+  if (repo === undefined) return { swept: false, why: 'no repo for this dir: pass --repo' }
+  if (!existsSync(dir)) return { swept: false, why: 'no such dir' }
+  if (runTranscripts(dir).list.length === 0) return { swept: false, why: 'no transcript yet' }
+  const out = refreshSummary(dir, repo)
+  return out.summaryError === undefined ? { swept: true } : { swept: true, summaryError: out.summaryError }
+}
 
 /** The repo of an ankur dir laid out as `<repo>/.git/ankur/<sid>` (the main checkout's common dir), else undefined. */
 export function repoOfRunDir(dir: string): string | undefined {
