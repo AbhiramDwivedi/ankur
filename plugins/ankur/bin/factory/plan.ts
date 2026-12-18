@@ -8,7 +8,7 @@ import type { Flags, Obj } from '../core.ts'
 import { withLock } from '../lock.ts'
 import { profilesOf, workTypeErrors } from '../worktypes.ts'
 import { fencedBlock, parsePlan } from '../../hooks/register.ts'
-import { ltcPlan, ltcPlanGate } from '../guard.ts'
+import { ltcHoldPlan, ltcPlan, ltcPlanGate, ltcPlanRejected } from '../guard.ts'
 import { goalOf, RUN_GOAL } from '../../hooks/intake.ts'
 import { stripBlanketSuite } from '../testmap.ts'
 import { approvalProof, confirmApproval, onPlanApprove } from '../inbox.ts'
@@ -521,9 +521,11 @@ export function cmdApprove(f: Flags): Obj {
     throw refuse({ error: `the plan is already approved (${String(plan.approvedAt)})` })
   }
   // auto never approves a goal that needs the client. A stage-0 crew alone no longer
-  // needs the client; a plan whose own approval is client does.
+  // needs the client; a plan whose own approval is client does, except in an unattended run, where the plan's client
+  // triggers and open long-term costs are surfaced to the client and hold the merges of the crews they concern instead.
+  const unattended = by === 'auto' && existsSync(`${dir}/unattended.json`)
   if (by === 'auto') {
-    if (plan.approval === 'client') throw refuse({ error: "approve --by auto: the plan's approval is client, so it needs the client's approval", goals: [RUN_GOAL] })
+    if (plan.approval === 'client' && !unattended) throw refuse({ error: "approve --by auto: the plan's approval is client, so it needs the client's approval", goals: [RUN_GOAL] })
     if (clientGoals.length > 0) throw refuse({ error: `approve --by auto: ${clientGoals.length === 1 ? 'goal' : 'goals'} ${clientGoals.join(', ')} ${clientGoals.length === 1 ? 'needs' : 'need'} the client's approval`, goals: clientGoals })
   }
   // approve --by client is the client's act; it passes only with the typed proof /ankur:inbox resolve requires.
@@ -532,12 +534,29 @@ export function cmdApprove(f: Flags): Obj {
     if (why !== null) throw refuse({ error: `approve --by client: ${why}` })
   }
   const ltc = ltcPlanGate(repo, dir)
-  if (ltc.length > 0) throw refuse({ error: 'long-term cost awaiting the client', ids: ltc })
+  let held: { ids: string[]; crews: string[] } | null = null
+  if (unattended) {
+    // A cost the client rejected still stops the run: building it anyway would ignore their answer.
+    const rejected = ltcPlanRejected(repo, dir)
+    if (rejected.length > 0) throw refuse({ error: 'long-term cost rejected by the client', ids: rejected })
+    const trigger = plan.approval === 'client' ? "the plan's client triggers (its Client: lines in decisions.md and plan.md)" : null
+    if (ltc.length > 0 || trigger !== null) held = ltcHoldPlan(repo, dir, { costs: ltc, clientTrigger: trigger, crews: heldCrews(plan) })
+  } else if (ltc.length > 0) throw refuse({ error: 'long-term cost awaiting the client', ids: ltc })
   const s = settingsOf(repo, dir)
   const approvedAt = new Date().toISOString()
   patchPlan(dir, (p) => { p.approvedAt = approvedAt })
   appendDecision(dir, `plan approved (${by}): merge ${s.merge}, target ${s.target} from ${s.source}; approvedAt ${approvedAt}; scope frozen | the plan is approved by ${by}, so crews may start`)
-  return { approvedAt }
+  if (held === null) return { approvedAt }
+  appendDecision(dir, `plan surfaced to the client (unattended): ${held.ids.join(', ')}; merges held for ${held.crews.join(', ')} | the crews build now and merge once the client approves`)
+  return { approvedAt, surfaced: held.ids, heldCrews: held.crews }
+}
+
+// The crews whose merge waits for the client in an unattended run: the `change` crews (a new external service, a changed stored data shape
+// or interface, a principle), and a crew with no verdict. A plan with none of those holds every crew: the hold must land somewhere.
+function heldCrews(plan: Obj): string[] {
+  const crews = (Array.isArray(plan.crews) ? plan.crews : []).filter(isObj)
+  const change = crews.filter((c) => c.verdict !== 'extend' && c.verdict !== 'design').map((c) => String(c.slug))
+  return change.length > 0 ? change : crews.map((c) => String(c.slug))
 }
 onPlanApprove((repo, dir, item) => {
   const at = loadPlan(dir).approvedAt // an approved plan is not confirmed here: only an explicit approve call confirms (confirmApproval)

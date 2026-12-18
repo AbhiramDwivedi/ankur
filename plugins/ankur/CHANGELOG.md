@@ -2,6 +2,17 @@
 
 Newest first. The [README](README.md) covers what Ankur does and how to use it. The plugin was called truss before 0.36.0 and foundry before 0.12.0; entries below 0.36.0 use the old names. <!-- ankur-allow-truss --> Since 0.27.0, every entry uses the role names of the project manager rename: the project manager leads a crew, and the program manager (PM) is the main session.
 
+## 0.50.0 (2026-12-18)
+
+Unattended runs take design, service and data work, and merge it once you approve.
+
+- **No more eligibility gate on design, services or data.** `/ankur:run --next` no longer turns an item away because it needs design work, a new external service or a new or changed stored data shape. An item is taken when it has a checkable outcome, fits one work type and touches no production system. Only a large item on a brand-new repo still goes to triage.
+- **Choices are surfaced, not asked first.** The run builds every crew. A new external service, a stored data shape, a broken principle, an open design disagreement or an open long-term cost becomes one blocking inbox item, and only the crews that carry it wait to merge. Design and extend crews merge as usual.
+- **Your Approve merges.** The item's card says Approve merges the waiting work, and the run's next tick merges it with no other ask. A Reject keeps the branches and sends the run to triage. A session finishes its own waiting merges before it takes a new queue item.
+- **Pushes follow your project.** Like an attended run, an unattended run pushes, opens the PR and merges it when your CLAUDE.md, `.claude/rules` or Claude's memory for the project lets Claude do so, and otherwise leaves you a push card. Production deploys stay with you.
+
+Update with `claude plugin marketplace update ankur`, then `claude plugin update ankur@ankur`, then restart Claude Code.
+
 ## 0.49.8 (2026-12-18)
 
 The floor's Spend stays about a minute fresh, and shows dollars with no setup.
