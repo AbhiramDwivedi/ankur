@@ -2,6 +2,14 @@
 
 Newest first. The [README](README.md) covers what Ankur does and how to use it. The plugin was called truss before 0.36.0 and foundry before 0.12.0; entries below 0.36.0 use the old names. <!-- ankur-allow-truss --> Since 0.27.0, every entry uses the role names of the project manager rename: the project manager leads a crew, and the program manager (PM) is the main session.
 
+## 0.50.2 (2026-12-19)
+
+Ankur's hooks load again on Claude Code 2.1.353, so its gates are back on.
+
+- **The gates work again.** In 0.50.0 and 0.50.1, Claude Code 2.1.353 refused Ankur's whole hooks module because the factory floor read `ANKUR_GARDEN_LOOK` in a way it doesn't accept. Skills and agents still loaded, but every gate was off, so calls Ankur should refuse went through. The floor now reads it the way Claude Code expects, and the module loads.
+
+Update with `claude plugin marketplace update ankur`, then `claude plugin update ankur@ankur`, then restart Claude Code.
+
 ## 0.50.1 (2026-12-19)
 
 Fixes from a real run: auto mode launches crews again, crews get your worktree setup, and product calls stay whole.
