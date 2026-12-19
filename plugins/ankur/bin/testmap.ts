@@ -30,6 +30,10 @@ export const DEFAULT_MAX_FILES = 40
 const JS = /\.[cm]?[jt]sx?$/
 const OTHER_CODE = /\.(py|go|rs|java|kt|kts|rb|php|cs|c|cc|cpp|h|hpp|swift|scala|vue|svelte|sh|sql)$/
 const RUNNABLE = /\.(test|spec|check)\.[cm]?[jt]sx?$/
+/** a Python test file by pytest's and unittest's naming: test_*.py or *_test.py (conftest.py and other .py files stay helpers) */
+const PY_TEST = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/
+/** a targetedTests.runner that runs Python test files given as arguments: pytest (also py.test, python -m pytest, uv run pytest) or python -m unittest */
+const PY_RUNNER = /(?:^|[\s/])(?:pytest|py\.test)(?=$|\s)|\bpython[\d.]*\s+-m\s+(?:pytest|unittest)(?=$|\s)/
 const TEST_DIRS = ['tests', 'test', '__tests__', 'spec', 'checks', 'e2e', 'fixtures']
 const MANIFEST = /^(package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig(\.[^/]*)?\.json|jsconfig\.json|\.npmrc|\.nvmrc|\.node-version)$/
 const CONFIG = /\.config\.[cm]?[jt]s$|^\.(eslintrc|prettierrc|babelrc|swcrc|mocharc)/
@@ -666,6 +670,9 @@ export function selectTests(input: SelectInput): Selection {
     return r
   }
   const map = Array.isArray(config.map) ? config.map.filter((e) => e && Array.isArray(e.paths)) : []
+  // a changed Python test runs itself, but only under a Python runner: targetedTests.runner names one, and the selection holds no JS test
+  const pyRunner = typeof config.runner === 'string' && PY_RUNNER.test(config.runner.trim())
+  const pyPicked: string[] = []
   for (const { path: p, deleted } of changed) {
     const name = base(p)
     if (globHit(p, config.fullOn)) {
@@ -686,7 +693,15 @@ export function selectTests(input: SelectInput): Selection {
       why.push(`${p}: targetedTests.map entry ${JSON.stringify(e.paths)}`)
     }
     if (deleted) {
-      if ((JS.test(p) || OTHER_CODE.test(p)) && !RUNNABLE.test(p) && !covered) fullWhy.push(`${p} was deleted, so what used it can't be traced`)
+      if ((JS.test(p) || OTHER_CODE.test(p)) && !RUNNABLE.test(p) && !PY_TEST.test(p) && !covered) fullWhy.push(`${p} was deleted, so what used it can't be traced`)
+      continue
+    }
+    if (PY_TEST.test(p)) {
+      if (pyRunner) {
+        files.add(p)
+        pyPicked.push(p)
+        why.push(`${p}: a changed Python test, run by targetedTests.runner`)
+      } else if (!covered) fullWhy.push(`${p} is a Python test and targetedTests.runner names no Python runner, so the full suite runs; set targetedTests.runner (for example pytest) to run only the changed tests`)
       continue
     }
     if (RUNNABLE.test(p) && !nested(p) && !runnable(p)) {
@@ -730,6 +745,9 @@ export function selectTests(input: SelectInput): Selection {
   }
   const sorted = [...files].sort()
   if (!fullWhy.length && sorted.some((f) => JS.test(f)) && runner === null) fullWhy.push('no runner is known for the selected JS tests (set targetedTests.runner)')
+  if (!fullWhy.length && pyRunner && sorted.some((f) => JS.test(f))) {
+    fullWhy.push(pyPicked.length ? `the selection holds both JS tests and Python tests (${pyPicked.join(', ')}), and one runner can't run both` : `the selected JS tests can't run under the Python runner ${String(config.runner).trim()}`)
+  }
   if (fullWhy.length) return { mode: 'full', why: fullWhy, files: [], commands: [], ...(full ? { full } : {}) }
   const commands = sorted.length ? [`${runner} ${sorted.map(quote).join(' ')}`, ...runs] : runs
   return { mode: 'targeted', why: why.length ? why : ['no changed file reaches a test'], files: sorted, commands, ...(full ? { full } : {}) }

@@ -8,7 +8,8 @@ import type { Flags, Obj } from '../core.ts'
 import { withLock } from '../lock.ts'
 import { closeIfRunEnded } from '../inbox.ts'
 import { concludeFrontmatterMerge, docOfFragment } from '../fragments.ts'
-import { knowledgeShas } from './decisions.ts'
+import { CREW_STATE, knowledgeShas } from './decisions.ts'
+import { releaseSlot, runWorktreeSetup, setupFailure } from '../worktree-setup.ts'
 import { frontmatter, ownStampFragment, ruleBookkeepingOnly, withoutBookkeeping } from './rule-bookkeeping.ts'
 import { gateGit, knowledgeConfigRefusal, preMergeOf } from './knowledge-cmds.ts'
 import { baseOf, crewBranch, crewWorktree, dirOf, gitOrFail, repoOf, run } from './cli.ts'
@@ -121,7 +122,7 @@ export function cmdIntegrate(f: Flags): Obj {
 // another repo of the workspace, where a Claude Code worktree (which forks from the session checkout) can't go. It is
 // <crew repo>/.claude/worktrees/<crew branch>--<L> on a branch of that name, made from the crew branch; one already there is reused
 // and gets the crew branch merged in. finish's merge removes it once its branch is in the crew branch, as for any member worktree.
-export function cmdMemberCheckout(f: Flags): Obj {
+export function cmdMemberCheckout(f: Flags, platform: NodeJS.Platform = process.platform): Obj {
   const dir = dirOf(f)
   const slug = need(f, 'slug')
   const label = need(f, 'label')
@@ -159,7 +160,18 @@ export function cmdMemberCheckout(f: Flags): Obj {
       throw refuse({ ok: false, slug, why: `merging ${crewBr} into ${branch} failed` })
     }
   }
-  return { ok: true, path: wt, branch, crewBranch: crewBr, repo, reused: hasBranch, head: gitOrFail(wt, ['rev-parse', 'HEAD']) }
+  // the crew repo's own worktree setup (.claude/worktree-setup.*), as on a crew worktree. A failure takes the new checkout away again
+  // (and its branch, when this call made it), so the next member-checkout makes it afresh and runs the setup again.
+  const setup = runWorktreeSetup({ repo, wt, name: branch, log: `${CREW_STATE(dir, slug)}/worktree-setup-${label}.log`, platform })
+  if (setup !== undefined && !setup.ok) {
+    run(repo, ['worktree', 'remove', '--force', wt])
+    run(repo, ['worktree', 'prune'])
+    releaseSlot(repo, wt, platform)
+    if (!hasBranch) run(repo, ['branch', '-D', branch])
+    appendDecision(dir, `crew ${slug}: member checkout ${branch} not made, ${setupFailure(setup, wt)} | the next member-checkout runs it again`)
+    throw refuse({ ok: false, slug, why: `${setupFailure(setup, wt)}. The checkout was removed; fix the script or what it needs, then run member-checkout again. The output ends:\n${setup.output}`, exit: setup.exit, output: setup.output, log: setup.log })
+  }
+  return { ok: true, path: wt, branch, crewBranch: crewBr, repo, reused: hasBranch, head: gitOrFail(wt, ['rev-parse', 'HEAD']), ...(setup !== undefined ? { setup: { slot: setup.slot, portBase: setup.portBase } } : {}) }
 }
 
 // Sets a crew merged when ankur-<slug> is an ancestor of the target; refuses and changes nothing otherwise.

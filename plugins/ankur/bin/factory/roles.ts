@@ -2,10 +2,12 @@
 // Split from bin/factory/shared.ts (0.32.0 item 8). Never imports factory.ts, whose top-level await would make an import cycle.
 import os from 'node:os'
 import path from 'node:path'
-import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { CliError, flat, isObj, listOf, readJson, runDirOf, usage } from '../core.ts'
 import type { Flags, Obj } from '../core.ts'
 import { transcriptsOf } from '../transcripts.ts'
+import { stageScriptWithArgs } from '../stage-script.ts'
 
 // The roles table from <plugin>/workflows/roles.json.
 export function readRoles(plugin: string): Obj {
@@ -86,6 +88,19 @@ export function scriptPathAuto(plugin: string, script: string, explicit: string 
     }
   }
   return scriptPathFor(plugin, script, undefined)
+}
+// A crew's stage script: <plugin>/workflows/stage.js with the crew's stage args appended (stageScriptWithArgs), so the PM launches it
+// with no args and no hook changes the Workflow call. It goes beside the stage script copy, or in <ankur dir>/scripts when scriptPath
+// is the plugin's own file, as ankur-stage-<slug>-<tag>.js, where the tag hashes the ankur dir so two runs' crews of one slug never
+// share a file in the shared tmp fallback. A start or resume rewrites it. Returns its path.
+export function crewScriptFor(plugin: string, scriptPath: string, ankurDir: string, slug: string, args: Obj): string {
+  const own = path.resolve(`${plugin}/workflows/stage.js`) === path.resolve(scriptPath)
+  const dir = own ? `${flat(path.resolve(ankurDir))}/scripts` : path.posix.dirname(flat(scriptPath))
+  const tag = createHash('sha256').update(flat(path.resolve(ankurDir))).digest('hex').slice(0, 8)
+  const to = `${dir}/ankur-stage-${slug.replace(/[^A-Za-z0-9._-]/g, '-')}-${tag}.js`
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(to, stageScriptWithArgs(readFileSync(`${plugin}/workflows/stage.js`, 'utf8'), args))
+  return to
 }
 // The session scripts dir the Workflow tool accepts: <dirname of the main transcript>/<sid>/workflows/scripts, where <sid> is the path
 // segment directly under <git common dir>/ankur/ of the ankur dir (a wave subdir is allowed). undefined when the session is not found.

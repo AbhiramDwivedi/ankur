@@ -35,6 +35,34 @@ export function runWorkspaceOf(dir: string): string | undefined {
   }
 }
 
+// The workspace folder the current session runs in, when that folder is no git repo and the session picked `home` in it: the session
+// that runs this command (CLAUDE_CODE_SESSION_ID, which Claude Code sets in a Bash call and a subagent inherits) holds a workspace pick
+// (`factory workspace --pick` refuses one in a git folder) whose repo is `home`, and the pick's folder is still outside git. Claude Code
+// makes a member's `isolation: "worktree"` worktree from the session's own checkout, so in such a session that fails with "Cannot create
+// agent worktree: not in a git repository" for a crew of the home repo. undefined when the session id is unset, when it holds no pick
+// for `home`, or when the folder is now in git: nothing is guessed from the run dir, since a later session may run the run from the repo.
+export function workspaceSessionOf(home: string, env: Record<string, string | undefined> = process.env): string | undefined {
+  const sid = env.CLAUDE_CODE_SESSION_ID
+  if (sid === undefined || sid === '' || safeName(sid) !== sid) return undefined
+  try {
+    const p = `${homeSessionDir(env.HOME || env.USERPROFILE || os.homedir(), sid)}/${WORKSPACE_FILE}`
+    if (!existsSync(p)) return undefined
+    const pick = parseWorkspacePick(readFileSync(p, 'utf8'))
+    if (pick === undefined) return undefined
+    const picked = real(pick.repo)
+    const own = real(home)
+    if (picked === undefined || own === undefined || !samePath(picked, own)) return undefined
+    const ws = real(pick.workspace)
+    if (ws === undefined || git(ws, ['rev-parse', '--show-toplevel']).status === 0) return undefined
+    return ws
+  } catch {
+    return undefined
+  }
+}
+// The refusal for a crew of the home repo whose members would take Claude Code worktrees in a workspace session (workspaceSessionOf).
+export const workspaceSessionRefusal = (ws: string, home: string): string =>
+  `this session runs in the workspace folder ${ws}, which is not a git repo, and Claude Code makes a member's worktree from the session's checkout, so this crew's members would fail with "Cannot create agent worktree: not in a git repository". Start Claude Code in the home repo ${flat(home)} and run start there; a crew in another repo of the workspace uses member-checkout and can start from here`
+
 export type CrewRepo = { repo: string; cross: boolean } | { error: string }
 
 // The repo crew `spec` (its plan `repo` value) works in, for the run in `dir` whose home repo is `home`. A missing or empty spec is the
@@ -128,4 +156,52 @@ export function bindFromFlags(f: Flags): void {
     }
   }
   throw refuse({ ok: false, why: 'crew-repo', error: `--repo ${flat(repo)} is neither this run's repo nor a crew repo its plan names in the workspace, so its shared store would not be the run's` })
+}
+
+// The real git common dir of the home repo of the run in `dir`, read from where the run dir sits (<common>/ankur/<session>);
+// undefined when the run dir is not inside a git common dir (a loose dir, as in a designer's scratch run).
+export function runHomeCommon(dir: string): string | undefined {
+  const c = real(path.dirname(path.dirname(flat(dir).replace(/\/+$/, ''))))
+  if (c === undefined) return undefined
+  let r: { status: number; out: string }
+  try {
+    r = git(c, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
+  } catch {
+    return undefined
+  }
+  const got = r.status === 0 ? real(r.out) : undefined
+  return got !== undefined && samePath(got, c) ? c : undefined
+}
+
+// Whether crew `slug` of the run in `dir` works in the checkout `repo` (any checkout of it: their real git common dirs match).
+// 'mine' or 'other', or {error} when the crew's repo cannot be resolved. A crew with no plan `repo` works in the home repo; when the
+// run dir does not say which repo that is, it is `repo` only in a run whose plan names no crew repo (a one-repo run). Binds nothing.
+export function crewRepoIs(dir: string, slug: string, repo: string): 'mine' | 'other' | { error: string } {
+  const spec = planCrew(dir, slug)?.repo
+  let mine: string | undefined
+  try {
+    mine = real(commonDir(repo))
+  } catch {
+    mine = undefined
+  }
+  if (mine === undefined) return { error: `${flat(repo)} is not a git repo` }
+  if (spec === undefined || spec === null || spec === '') {
+    const home = runHomeCommon(dir)
+    if (home !== undefined) return samePath(home, mine) ? 'mine' : 'other'
+    return planNamesRepo(dir) ? { error: 'the run dir does not show which repo is the home repo' } : 'mine'
+  }
+  // `repo` stands in as the home repo here: a crew whose repo shares its common dir comes back as {repo, cross: false}
+  const r = resolveCrewRepo(dir, repo, spec, { bind: false })
+  if ('error' in r) return { error: r.error }
+  return r.cross ? 'other' : 'mine'
+}
+
+// true when some plan crew of the run in `dir` names a `repo`
+function planNamesRepo(dir: string): boolean {
+  try {
+    const plan = JSON.parse(readFileSync(`${dir}/plan.json`, 'utf8'))
+    return isObj(plan) && Array.isArray(plan.crews) && plan.crews.some((c: unknown) => isObj(c) && typeof c.repo === 'string' && c.repo !== '')
+  } catch {
+    return false
+  }
 }

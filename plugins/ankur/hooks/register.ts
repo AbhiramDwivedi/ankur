@@ -3,6 +3,7 @@ import type { AgentInfo, ClassicResult, EngineInterface, On, Register, Timer, To
 import { withAcceptanceTest } from '../bin/factory/goal-file.ts'
 import { parseLabel } from '../bin/label.ts'
 import { NEW, OLD, roleOf, RUN_MARKERS, runDirName } from '../bin/names-pure.ts'
+import { embeddedStageArgs } from '../bin/stage-script.ts'
 import { DIRECT_ROLES } from '../bin/roles-list.ts'
 import { amendPlan, goalLine, goalOf, RUN_GOAL } from './intake.ts'
 import { homeSessionDir, isAbsolutePath, pickMatchesCwd, pickOf, resolveSessionRepo, safeName, type SessionRepo } from './session-dir.ts'
@@ -887,8 +888,9 @@ export function workflowCallVerdict(
   if (!planAtLeastV2(plan)) return undefined
   const refuse = (reason: string) => ({ deny: `${MARK} Refused: ${reason}` })
   if (input.script !== undefined && input.scriptPath !== undefined) return refuse('a Workflow call gives either script or scriptPath, not both')
-  const { text, isPlanJs, isStageJs, byPath, byText } = pluginScriptMatch(input)
-  if (!byPath && !byText) {
+  const { text, isPlanJs, isStageJs, byPath, byText, embedded } = pluginScriptMatch(input)
+  if (embedded === null) return refuse(CREW_SCRIPT_CHANGED)
+  if (!byPath && !byText && embedded === undefined) {
     if (input.scriptPath !== undefined && text === undefined) return refuse(ONLY_FROM_PLUGIN)
     if (text === undefined || /\b(?:ankur|truss):/.test(text)) return refuse(ONLY_FROM_PLUGIN) // ankur-allow-truss
     return undefined
@@ -900,6 +902,11 @@ export function workflowCallVerdict(
     } catch {
       return refuse('the Workflow args are a string that is not valid JSON')
     }
+  }
+  if (embedded !== undefined) {
+    // a crew stage script carries its own args; args given beside them would be a second, unchecked copy
+    if (isRecord(args) && ('ankur' in args || 'ankurFile' in args)) return refuse('a crew stage script carries its own args, so the Workflow call gives no args.ankur or args.ankurFile')
+    args = embedded
   }
   const ankur = isRecord(args) ? args.ankur : undefined
   if (!isRecord(ankur)) return refuse('a ankur Workflow needs args.ankur')
@@ -925,20 +932,26 @@ export function workflowCallVerdict(
   return undefined
 }
 const ONLY_FROM_PLUGIN = `ankur agents run in a Workflow only from the plugin's plan.js and stage.js`
+const CREW_SCRIPT_CHANGED = `the script is stage.js with text after it that is not the stage args factory start writes; rerun factory start and launch the scriptPath it prints`
+// args.ankurFile was once expanded into args.ankur by this hook; a hook that changes a Workflow call's input gets no verdict from auto mode
+const ANKUR_FILE_REFUSAL = `${MARK} Refused: args.ankurFile is no longer read, because a hook may not change a Workflow call; launch the scriptPath and workflowArgs that factory start prints, or pass the args file's object as args, with args.ankur inline`
 
-// Whether a Workflow call's script is the plugin's plan.js or stage.js, by path or by text: the one match both the
-// gate and the ankurFile expansion use.
+// Whether a Workflow call's script is the plugin's plan.js or stage.js, by path or by text, or a crew stage script (stage.js's
+// text plus one crew's args, bin/stage-script.ts): the one match the gate and the ankurFile refusal use. `embedded` is the crew
+// script's args, null for stage.js's text with anything else after it, undefined for any other script.
 function pluginScriptMatch(input: { scriptPath?: unknown; scriptText?: unknown; pluginDir: string; pluginScriptTexts: readonly (string | undefined)[] }) {
   const flat = (v: string) => v.replace(/\\/g, '/')
   const dir = flat(input.pluginDir)
   const path = typeof input.scriptPath === 'string' ? flat(input.scriptPath) : undefined
   const text = typeof input.scriptText === 'string' ? input.scriptText : undefined
   // pluginScriptTexts is positional: index 0 is plan.js's text, index 1 is stage.js's. An undefined entry matches nothing.
+  const stageText = input.pluginScriptTexts[1]
+  const embedded = text !== undefined && stageText !== undefined ? embeddedStageArgs(text, stageText) : undefined
   const isPlanJs = (path !== undefined && path === `${dir}/workflows/plan.js`) || (text !== undefined && input.pluginScriptTexts[0] !== undefined && text === input.pluginScriptTexts[0])
-  const isStageJs = (path !== undefined && path === `${dir}/workflows/stage.js`) || (text !== undefined && input.pluginScriptTexts[1] !== undefined && text === input.pluginScriptTexts[1])
+  const isStageJs = (path !== undefined && path === `${dir}/workflows/stage.js`) || (text !== undefined && stageText !== undefined && text === stageText) || (embedded !== undefined && embedded !== null)
   const byPath = path !== undefined && (path === `${dir}/workflows/plan.js` || path === `${dir}/workflows/stage.js`)
   const byText = text !== undefined && input.pluginScriptTexts.some((t) => t !== undefined && t === text)
-  return { text, isPlanJs, isStageJs, byPath, byText }
+  return { text, isPlanJs, isStageJs, byPath, byText, embedded }
 }
 
 // Whether a Workflow call's args (an object or a JSON string) carry a ankurFile key.
@@ -954,89 +967,12 @@ export function hasAnkurFile(args: unknown): boolean {
   return isRecord(obj) && 'ankurFile' in obj
 }
 
-// args.ankurFile names a file in the session's ankur dir holding the `start` output; its `.ankur`
-// becomes args.ankur, so a stage launch need not paste the object inline. Pure but for `read`, which may be sync or
-// async. Without ankurFile the args come back as given and nothing is read. `ankurRoot`, when given (the repo's
-// `<git common dir>/ankur`), widens the gate from the session's ankur dir to every `<ankurRoot>/<session>/`
-// dir of the repo, so a PM session can pass another session's start output; the path and its real path must both stay
-// inside one such dir. `realPathOf`, when given, resolves a path's
-// symlinks: a path not inside the ankur dir as written is still taken when its real path is inside the ankur dir's real
-// path, as factory.ts argsFileOut decides `inside` on real paths and prints workflowArgs for such a spelling.
-export async function expandAnkurFile(
-  args: unknown,
-  ankurDir: string | undefined,
-  read: (path: string) => string | Promise<string>,
-  realPathOf?: (path: string) => string | undefined | Promise<string | undefined>,
-  ankurRoot?: string,
-): Promise<{ args: unknown; deny?: undefined } | { deny: string; args?: undefined }> {
-  if (!hasAnkurFile(args)) return { args }
-  const refuse = (reason: string) => ({ deny: `${MARK} Refused: ${reason}` })
-  const asString = typeof args === 'string'
-  const obj = (asString ? JSON.parse(args) : args) as Record<string, unknown>
-  if ('ankur' in obj) return refuse('a Workflow call gives either args.ankur or args.ankurFile, not both')
-  const file = obj.ankurFile
-  if (typeof file !== 'string' || file === '') return refuse('args.ankurFile must be a path')
-  const flat = file.replace(/\\/g, '/')
-  if (!/^(\/|[A-Za-z]:\/)/.test(flat)) return refuse(`args.ankurFile must be an absolute path, not ${JSON.stringify(file)}`)
-  if (ankurDir === undefined || ankurDir === '') return refuse(`this session has no ankur dir, so args.ankurFile cannot be read`)
-  const normal = normalPath(flat)
-  const sessionDir = normalPath(slashed(ankurDir))
-  // with a ankur root, any `<root>/<session>/` dir of the repo is allowed, else only the session's own dir
-  const dir = ankurRoot === undefined || ankurRoot === '' ? sessionDir : normalPath(slashed(ankurRoot))
-  const within = (path: string): boolean => {
-    if (!path.startsWith(`${dir}/`)) return false
-    return dir === sessionDir || path.slice(dir.length + 1).split('/').length >= 2
-  }
-  const realInside = async (): Promise<boolean> => {
-    if (realPathOf === undefined) return false
-    try {
-      const [realFile, realDir] = await Promise.all([realPathOf(normal), realPathOf(dir)])
-      if (typeof realFile !== 'string' || typeof realDir !== 'string') return false
-      const real = normalPath(slashed(realFile))
-      const base = normalPath(slashed(realDir))
-      if (!real.startsWith(`${base}/`)) return false
-      return dir === sessionDir || real.slice(base.length + 1).split('/').length >= 2
-    } catch {
-      return false
-    }
-  }
-  if (!within(normal) && !(await realInside())) {
-    return refuse(
-      dir === sessionDir
-        ? `args.ankurFile must be inside the session's ankur dir ${dir}, not ${JSON.stringify(file)}`
-        : `args.ankurFile must be inside one of the repo's ankur dirs ${dir}/<session>, not ${JSON.stringify(file)}`,
-    )
-  }
-  let text: string
-  try {
-    text = String(await read(normal))
-  } catch (err) {
-    return refuse(`args.ankurFile ${normal} could not be read: ${err instanceof Error ? err.message : String(err)}`)
-  }
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(text)
-  } catch {
-    return refuse(`args.ankurFile ${normal} is not valid JSON`)
-  }
-  const ankur = isRecord(parsed) ? parsed.ankur : undefined
-  if (!isRecord(ankur)) return refuse(`args.ankurFile ${normal} holds no object .ankur`)
-  const { ankurFile: _dropped, ...rest } = obj
-  const out = { ...rest, ankur }
-  return { args: asString ? JSON.stringify(out) : out }
-}
-
-// A slashed absolute path with its `.` and `..` segments resolved; a `..` never climbs above the root.
-function normalPath(path: string): string {
-  const m = /^([A-Za-z]:)?\//.exec(path)
-  const head = m === null ? '' : m[0]
-  const parts: string[] = []
-  for (const seg of path.slice(head.length).split('/')) {
-    if (seg === '' || seg === '.') continue
-    if (seg === '..') parts.pop()
-    else parts.push(seg)
-  }
-  return `${head}${parts.join('/')}`.replace(/\/$/, '') || '/'
+// The Workflow gate's verdict on args.ankurFile: refused for a plugin script or a crew stage script, whatever the plan, since
+// nothing reads the file any more; undefined for any other call. Pure: the handler reads the files.
+export function ankurFileVerdict(input: { scriptPath?: unknown; scriptText?: unknown; args?: unknown; pluginDir: string; pluginScriptTexts: readonly (string | undefined)[] }): { deny: string } | undefined {
+  if (!hasAnkurFile(input.args)) return undefined
+  const { byPath, byText, embedded } = pluginScriptMatch(input)
+  return byPath || byText || embedded !== undefined ? { deny: ANKUR_FILE_REFUSAL } : undefined
 }
 
 export function stallText(label: string, crew: string, minutes: number): string {
@@ -3075,11 +3011,12 @@ export function registerGates(on: On): void {
   on('tool.call', { tool: 'Workflow' }, async ($, e, next) => {
     // On a v>=2 plan, the main session's Workflow calls run ankur agents only from the plugin's scripts
     if (e.agentId === undefined) {
-      // A plugin script's args.ankurFile is expanded into args.ankur before the gate judges it
-      const expand = hasAnkurFile(e.args)
-      const outcome = await safely($, 'Workflow gate', async (): Promise<{ deny: string; args?: undefined } | { args: unknown; deny?: undefined } | undefined> => {
+      // The gate never changes the call's input: auto mode gives no verdict on a call a hook changed. A crew stage script
+      // carries its args in its text (bin/stage-script.ts), so a stage launch needs no args to expand
+      const ankurFile = hasAnkurFile(e.args)
+      const outcome = await safely($, 'Workflow gate', async (): Promise<{ deny: string } | undefined> => {
         const plan = await planWithin($, state, PLAN_READ_MS)
-        if (!expand && !planAtLeastV2(plan)) return undefined
+        if (!ankurFile && !planAtLeastV2(plan)) return undefined
         const readText = async (path: unknown): Promise<string | undefined> => {
           if (typeof path !== 'string') return undefined
           try {
@@ -3094,45 +3031,17 @@ export function registerGates(on: On): void {
         const script: unknown = e.script
         const scriptPath: unknown = e.scriptPath
         const scriptText = typeof script === 'string' ? script : await readText(scriptPath)
-        let args: unknown = e.args
-        if (expand) {
-          const match = pluginScriptMatch({ scriptPath, scriptText, pluginDir: pluginDir ?? '\0', pluginScriptTexts: texts })
-          if (match.byPath || match.byText) {
-            const root = await rootOf($, state)
-            // the repo's ankur root, parent of every session's ankur dir
-            const ankurRoot = root === undefined ? undefined : slashed(root).replace(/\/[^/]+$/, '')
-            // the file's real path must stay inside the ankur root too, so a symlink cannot lead out of it
-            const realPathOf = async (path: string): Promise<string | undefined> => (await $.fs.stat(path, { resolve: true })).realPath
-            const readReal = async (path: string): Promise<string> => {
-              if (root !== undefined && ankurRoot !== undefined) {
-                const realFile = await realPathOf(path)
-                const realDir = await realPathOf(ankurRoot)
-                if (realFile === undefined || realDir === undefined) throw new Error('its real path could not be resolved')
-                const real = normalPath(slashed(realFile))
-                const dir = normalPath(slashed(realDir))
-                if (!real.startsWith(`${dir}/`)) throw new Error(`it resolves to ${real}, outside the ankur dir`)
-              }
-              return String(await $.fs.read(path))
-            }
-            const expanded = await expandAnkurFile(e.args, root, readReal, realPathOf, ankurRoot)
-            if (expanded.deny !== undefined) {
-              await logRule($, `Workflow gate refused a call: ${expanded.deny}`)
-              return expanded
-            }
-            args = expanded.args
-          }
-        }
-        const verdict = workflowCallVerdict(plan, {
+        const input = {
           script,
           scriptPath,
           scriptText,
-          args,
+          args: e.args,
           pluginDir: pluginDir ?? ' ',
           pluginScriptTexts: texts, // positional: [plan.js text, stage.js text]
-        })
+        }
+        const verdict = ankurFileVerdict(input) ?? workflowCallVerdict(plan, input)
         if (verdict !== undefined) await logRule($, `Workflow gate refused a call: ${verdict.deny}`)
-        if (verdict !== undefined) return verdict
-        return args === e.args ? undefined : { args }
+        return verdict
       })
       const refused = outcome?.deny !== undefined ? outcome : undefined
       if (refused !== undefined) return refuse($, state, refusalsLogged, e, refused)
@@ -3150,7 +3059,7 @@ export function registerGates(on: On): void {
         : logEvent($, state, { event: MAIN_WORK_EVENT, crew: MAIN, step: 'agent-done', call: started, outcome: how })
       let result: Awaited<ReturnType<typeof next>>
       try {
-        result = await next(outcome !== undefined ? ({ ...e, args: outcome.args } as typeof e) : e)
+        result = await next(e)
       } catch (err) {
         await ended('failed')
         throw err

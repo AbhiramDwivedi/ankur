@@ -10,6 +10,7 @@ import { dirOf, repoOf, run } from './cli.ts'
 import { ruleBookkeepingOnly } from './rule-bookkeeping.ts'
 import { knowledgeCfgOf } from './settings.ts'
 import { appendDecisionLine, appendEvent } from './log.ts'
+import { crewRepoIs } from './crew-repo.ts'
 
 // ==== crew decisions ====
 
@@ -398,10 +399,13 @@ export function cmdDecisions(f: Flags): Obj {
 // changed the call, and the decision id. A call is skipped only when the file already holds its exact Question line followed by
 // its exact Answer (who decided and any change included; the id is left out, since ids restart in every run's ankur dir), so a
 // second run adds nothing and a different call with a reused id or a like question is still written. A call of a crew that did
-// not merge is left out: its code never landed. Run it on the target after stitch. It refuses when the checkout is not on
-// --target, or the file is untracked or has uncommitted changes, also when nothing is left to write; a failed add or commit puts
-// the file back. --dry writes nothing and needs no --target. Prints {ok, file,
-// recorded, skipped, committed, head?}.
+// not merge is left out: its code never landed. So is a call of a crew that worked in another repo of a workspace run: only the
+// crews whose repo is --repo (the same git common dir, `crewRepoIs` in crew-repo.ts) are written here, so one repo's calls never reach
+// another repo's file or remote. A crew whose repo cannot be resolved is written nowhere; its calls are listed in `unresolved`, with
+// the reason per crew in `unresolvedCrews`, and the other repos' calls in `otherRepo`, --dry included. Run it on the target after
+// stitch, in each repo of the run. It refuses when the checkout is not on --target, or the file is untracked or has uncommitted
+// changes, also when nothing is left to write; a failed add or commit puts the file back. --dry writes nothing and needs no
+// --target. Prints {ok, file, recorded, skipped, otherRepo, unresolved, unresolvedCrews?, committed, head?}.
 const flat = (v: unknown): string => String(v ?? '').replace(/\s+/g, ' ').trim()
 export function cmdProductCalls(f: Flags): Obj {
   const repo = repoOf(f)
@@ -409,15 +413,25 @@ export function cmdProductCalls(f: Flags): Obj {
   const file = `${repo.replace(/\/+$/, '')}/${rel}`
   const existed = existsSync(file)
   const before = existed ? readFileSync(file, 'utf8') : ''
-  const calls = (cmdDecisions({ dir: f.dir } as Flags).decisions as Obj[])
+  const merged = (cmdDecisions({ dir: f.dir } as Flags).decisions as Obj[])
     .filter((d) => typeof d.id === 'string' && typeof d.question === 'string' && typeof d.answer === 'string' && d.crewStatus === 'merged')
+  // which repo each crew worked in, read once per crew; resolving binds nothing
+  const dir = dirOf(f)
+  const where = new Map<string, ReturnType<typeof crewRepoIs>>()
+  const whereOf = (crew: string): ReturnType<typeof crewRepoIs> => where.get(crew) ?? (where.set(crew, crewRepoIs(dir, crew, repo)), where.get(crew)!)
+  const calls = merged.filter((d) => whereOf(String(d.crew)) === 'mine')
+  const otherRepo = merged.filter((d) => whereOf(String(d.crew)) === 'other').map((d) => String(d.id))
+  const unresolved = merged.filter((d) => typeof whereOf(String(d.crew)) === 'object').map((d) => String(d.id))
+  const unresolvedCrews: Obj = {}
+  for (const [crew, w] of where) if (typeof w === 'object') unresolvedCrews[crew] = w.error
+  const apart = { otherRepo, unresolved, ...(unresolved.length ? { unresolvedCrews } : {}) }
   const answerOf = (d: Obj): string => `${flat(d.answer)} Decided by ${flat(d.by) || 'unknown'}${d.reply === 'change' ? `; the main session changed it: ${flat(d.note)}` : ''}`
   const lines = before.split(/\r?\n/)
   const has = (d: Obj): boolean => lines.some((l, k) => l === `- Question: ${flat(d.question)}` && (lines[k + 1] ?? '').startsWith(`- Answer: ${answerOf(d)} (`))
   const fresh = calls.filter((d) => !has(d))
   const skipped = calls.filter(has).map((d) => String(d.id))
   const recorded = fresh.map((d) => String(d.id))
-  if (f.dry === true) return { ok: true, file: rel, recorded, skipped, committed: false, dry: true }
+  if (f.dry === true) return { ok: true, file: rel, recorded, skipped, ...apart, committed: false, dry: true }
   // the branch and the file's state are checked before "nothing to write", so a file a failed run left staged or changed
   // is refused rather than read as every call already there
   const target = typeof f.target === 'string' ? f.target : ''
@@ -427,7 +441,7 @@ export function cmdProductCalls(f: Flags): Obj {
   const dirty = run(repo, ['status', '--porcelain', '--', rel]).out
   if (dirty.split('\n').some((l) => l.startsWith('?? '))) throw refuse({ ok: false, why: `${rel} is untracked; commit it or move it away first`, dirty })
   if (dirty.trim() !== '') throw refuse({ ok: false, why: `commit or discard the changes to ${rel} first`, dirty })
-  if (fresh.length === 0) return { ok: true, file: rel, recorded, skipped, committed: false, dry: false }
+  if (fresh.length === 0) return { ok: true, file: rel, recorded, skipped, ...apart, committed: false, dry: false }
   const byCrew = new Map<string, Obj[]>()
   for (const d of fresh) byCrew.set(String(d.crew), [...(byCrew.get(String(d.crew)) ?? []), d])
   const day = new Date().toISOString().slice(0, 10)
@@ -450,5 +464,5 @@ export function cmdProductCalls(f: Flags): Obj {
   if (add.status !== 0) undo(`git add failed: ${add.err}`)
   const c = run(repo, ['commit', '-m', 'docs: record crew product calls', '--', rel])
   if (c.status !== 0) undo(`git commit failed: ${c.err || c.out}`)
-  return { ok: true, file: rel, recorded, skipped, committed: true, head: run(repo, ['rev-parse', 'HEAD']).out }
+  return { ok: true, file: rel, recorded, skipped, ...apart, committed: true, head: run(repo, ['rev-parse', 'HEAD']).out }
 }
