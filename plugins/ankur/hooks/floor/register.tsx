@@ -16,7 +16,7 @@ import { TEXT } from './text.ts'
 import { GARDEN_KEY, paintOf, sizeOf } from './garden/view.tsx'
 import { BURST_SECONDS, gardenOf } from './garden/scene.ts'
 import { frameOf, type Size } from './garden/frame.ts'
-import { LOOK_ENV, lookOf, needsSystem, systemCommand, systemLook } from './garden/look.ts'
+import { lookOf, needsSystem, systemCommand, systemLook } from './garden/look.ts'
 
 const PANE = 'ankur-floor'
 // the `key` of the band's Floor Button: the AbovePrompt hook passes it to band(), and `ui.press` matches on it
@@ -112,7 +112,8 @@ const lookFrom = async ($: any): Promise<Look> => {
   let theme: unknown
   let colorFgBg: unknown
   try {
-    own = await $.env.get(LOOK_ENV)
+    // a literal name: Claude Code rejects the whole hooks module when $.env.get is given a variable (garden/look.ts LOOK_ENV)
+    own = await $.env.get('ANKUR_GARDEN_LOOK')
   } catch {
     own = undefined
   }
