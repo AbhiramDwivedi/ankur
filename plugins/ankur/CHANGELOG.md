@@ -2,6 +2,21 @@
 
 Newest first. The [README](README.md) covers what Ankur does and how to use it. The plugin was called truss before 0.36.0 and foundry before 0.12.0; entries below 0.36.0 use the old names. <!-- ankur-allow-truss --> Since 0.27.0, every entry uses the role names of the project manager rename: the project manager leads a crew, and the program manager (PM) is the main session.
 
+## 0.50.1 (2026-12-19)
+
+Fixes from a real run: auto mode launches crews again, crews get your worktree setup, and product calls stay whole.
+
+- **Auto mode no longer refuses a crew.** Each crew now launches from its own stage script, which carries its settings, so no hook changes the Workflow call that auto mode checked. You need no always-allow rule for Workflow. A crew started by 0.50.0 needs a fresh `start` or resume after the update.
+- **Crew worktrees run your setup script.** When your repo has `.claude/worktree-setup.sh` (or `.ps1` on Windows), a new crew worktree runs it, with a port slot shared with the worktrees plugin. If it fails, that crew waits and you see the script's output; the next start runs it again. In a workspace folder that isn't a git repo, a crew whose members need worktrees now asks you to start Claude Code in its repo instead of failing later.
+- **Product calls are kept whole.** A product owner's answer and the question it answers are no longer cut at 500 characters, in the member's brief, the decision log or an inbox item.
+- **An old answer no longer reruns the red check.** An answer you gave at the red step is dropped once the red check has passed after it, so a resume doesn't recheck finished work.
+- **A task sees what the tasks before it handed back.** A builder that waits for a tester now gets the tester's report, so it doesn't stop to ask whether that test passed.
+- **Product decisions stay in their own repo.** In a workspace run, `product-calls` writes only the decisions of crews that worked in the repo it runs in.
+- **Python tests can run on their own.** A changed `test_*.py` or `*_test.py` file runs by itself when `targetedTests.runner` in `.claude/ankur.json` names a Python runner such as pytest; without one the full suite runs and says how to target it.
+- **Smaller fixes.** Plans put files that state an old version number into the crew that changes it. `stitch` names the files that read a fragment it deletes. QC no longer reopens a long-term cost you already approved because it worded it differently, and the refusal for an open cost says to ask you with a question card. `start` also warns about the personas of another repo that a workspace session hasn't loaded.
+
+Update with `claude plugin marketplace update ankur`, then `claude plugin update ankur@ankur`, then restart Claude Code.
+
 ## 0.50.0 (2026-12-18)
 
 Unattended runs take design, service and data work, and merge it once you approve.

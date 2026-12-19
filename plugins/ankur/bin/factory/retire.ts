@@ -6,6 +6,7 @@ import { flat, parseLabel } from '../core.ts'
 import { crewRunsOf, jsonLines, runOf, runsNextTo } from './runs.ts'
 import { crewBranch, run } from './cli.ts'
 import { appendEvent } from './log.ts'
+import { releaseSlot } from '../worktree-setup.ts'
 
 // The git worktrees of the repo as {path, branch}.
 export function worktreesOf(repo: string): { path: string; branch: string | undefined; locked: boolean }[] {
@@ -130,6 +131,8 @@ export function retireWorktree(x: RetireCtx, w: Wt, o: { crew: string; run: stri
     }
     if (run(x.repo, ['worktree', 'remove', w.path]).status !== 0) return 'dirty'
   } else run(x.repo, ['worktree', 'prune'])
+  // the port slot its setup drew (bin/worktree-setup.ts) is freed now; the worktrees plugin would free it only on /tidy
+  releaseSlot(x.repo, w.path)
   return retireBranch(x, w.branch, { ...o, worktree: w.path })
 }
 // Archives (when the target lacks its tip) and deletes one branch; undefined on success, else why it stays.

@@ -202,6 +202,8 @@ export function ltcPlanRejected(repo: string, dir: string): string[] {
 }
 
 const HELD = 'ltc-held.json'
+// The next step when a crew's merge waits on long-term-cost items, in the run skill's terms (skills/run/SKILL.md, **Client replies**).
+export const ASK_CLIENT = 'ask the client to approve or reject each item as the run skill\'s Client replies says: a question card (AskUserQuestion) while no crew runs, plain words while one does'
 
 /**
  * Unattended plan approval: instead of stopping the run, surface what the plan needs the client for and hold the merges it
@@ -248,6 +250,32 @@ function heldIds(dir: string, slug: string): string[] | { refused: string } {
   return j.crews.map(String).includes(slug) ? j.ids.map(String) : []
 }
 
+/**
+ * The `what` of each long-term cost the client approved that bears on `slug`: the crew's own items, the current plan revision's
+ * items (D/ltc-plan.json) and the plan-level items that hold the crew (D/ltc-held.json). The crew gate keys an item on the exact
+ * `what`, so a later QC that rewords an approved cost would open it again; the QC brief lists these as approved scope instead.
+ * An unreadable plan file only leaves its items out: this list never opens a gate.
+ */
+export function approvedCosts(repo: string, dir: string, slug: string): string[] {
+  const crewRef = `ltc:${sessionOf(dir)}:${slug}:`
+  let planIds: string[] = []
+  try {
+    planIds = ltcPlanFile(dir).ids
+  } catch {
+    planIds = []
+  }
+  const held = heldIds(dir, slug)
+  const ids = new Set([...planIds, ...(Array.isArray(held) ? held : [])])
+  const out: string[] = []
+  for (const [id, it] of verifiedItems(repo)) {
+    if (it.open.kind !== KIND || it.resolve === null || String(it.resolve.decision) !== 'approve') continue
+    if (!ids.has(id) && !(typeof it.open.ref === 'string' && it.open.ref.startsWith(crewRef))) continue
+    const what = String(it.open.title ?? '').replace(/^long-term cost: /, '').trim()
+    if (what !== '' && !out.includes(what)) out.push(what)
+  }
+  return out
+}
+
 /** Escalates a crew's QC lines and triggers; `refused` is set until each item, and each plan-level item that holds the crew (ltcHoldPlan), is resolved approve. */
 export function ltcCrewGate(repo: string, dir: string, slug: string, ctx: { qcText: string | null; base: string; head: string }): { refused?: string } {
   const sid = sessionOf(dir)
@@ -267,5 +295,6 @@ export function ltcCrewGate(repo: string, dir: string, slug: string, ctx: { qcTe
     if (!ids.includes(id)) ids.push(id)
   }
   const pending = ids.filter((id) => itemOf(repo, id)?.decision !== 'approve')
-  return pending.length === 0 ? {} : { refused: `long-term-cost: ${pending.join(', ')}` }
+  // the ids lead the text (the retro and tests read the first one); the tail names the PM's next step in the run skill's own terms
+  return pending.length === 0 ? {} : { refused: `long-term-cost: ${pending.join(', ')}; ${ASK_CLIENT}` }
 }

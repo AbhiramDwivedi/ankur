@@ -117,7 +117,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "runner": { "description": "The command that runs the selected JS test files, given as arguments. Default `node --test` when package.json's test script uses it; with none known, a JS selection runs the full suite.", "type": "string", "minLength": 1 },
+        "runner": { "description": "The command that runs the selected JS test files, given as arguments. Default `node --test` when package.json's test script uses it; with none known, a JS selection runs the full suite. A Python runner (pytest, or `python -m unittest`) instead runs the changed Python tests (`test_*.py`, `*_test.py`) themselves; without one a changed Python test runs the full suite.", "type": "string", "minLength": 1 },
         "full": { "description": "The full-suite command. Default `npm test` when package.json has a test script.", "type": "string", "minLength": 1 },
         "maxFiles": { "description": "No effect since 0.34.0: a diff of any size selects the union of each changed file's reach. The key stays accepted so a config that sets it still validates.", "type": "integer", "minimum": 1 },
         "fullOn": { "description": "Globs (repo-relative, path.matchesGlob) whose change always runs the full suite.", "type": "array", "items": { "type": "string", "minLength": 1 } },

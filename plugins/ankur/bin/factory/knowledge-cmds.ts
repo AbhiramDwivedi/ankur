@@ -332,10 +332,27 @@ export function sharedDocOf(file: string, cfg: KCfg, arch: string): string | und
   return undefined
 }
 
+// The tracked files other than markdown that name a fragment the stitch deletes, as [{fragment, files}]: a test that reads a fragment
+// fails once the stitch folds it into its doc. Matched on the fragment's path from its `.d` dir on (`features.d/<crew>.md`), so a
+// path built from the doc dir still matches; a path assembled from smaller pieces does not. A grep that fails only leaves a fragment out.
+function fragmentReaders(repo: string, frags: string[]): { fragment: string; files: string[] }[] {
+  const out: { fragment: string; files: string[] }[] = []
+  for (const frag of frags) {
+    const parts = frag.split('/')
+    const at = parts.findIndex((p) => /\.d$/i.test(p))
+    const tail = parts.slice(at < 0 ? -1 : at).join('/')
+    const g = run(repo, ['-c', 'core.quotepath=off', 'grep', '-l', '-z', '-F', '-e', tail, '--', ':(exclude)*.md'])
+    const files = g.status === 0 ? g.out.split('\0').map((x) => x.trim()).filter((x) => x !== '').sort() : []
+    if (files.length > 0) out.push({ fragment: frag, files })
+  }
+  return out
+}
+
 // `stitch [--repo R] [--dry]`: folds every committed doc fragment in the checkout into its shared doc, deletes the fragments and commits
 // the result as one `docs: stitch doc fragments` commit (no commit when there is no fragment). --dry reports and writes
 // nothing and reports `lint: []`. Exits 1 with `preambles` (nothing written) when a fragment has text before its first heading. The
-// output also lists `reconcile` (docs two or more fragments changed) and `lint` (knowledge-lint failures the stitch caused, on the stitched docs). Refuses when a stitched doc or tracked fragment has uncommitted changes, so the commit holds only the stitch.
+// output also lists `reconcile` (docs two or more fragments changed) and `lint` (knowledge-lint failures the stitch caused, on the stitched docs). `readers` names the tracked files other than markdown that name a deleted
+// fragment's path, such as a test that reads it: they fail once the fragment is gone, so the PM points them at the doc. Refuses when a stitched doc or tracked fragment has uncommitted changes, so the commit holds only the stitch.
 export function cmdStitch(f: Flags): Obj {
   const repo = repoOf(f)
   const cfg = knowledgeCfgOf(repo)
@@ -354,8 +371,10 @@ export function cmdStitch(f: Flags): Obj {
   if (plan.preambles.length > 0) throw refuse({ ok: false, dry: f.dry === true, ...plan, lint: [], reconcile: [], committed: false, why: 'these fragments have text before their first heading, which a stitch would drop: put it under a heading or remove it, then stitch again' })
   // the docs two or more fragments changed: the PM re-checks each for a claim a later fragment contradicts
   const reconcile = plan.stitched.filter((s) => s.fragments.length >= 2).map((s) => ({ doc: s.doc, fragments: [...s.fragments].sort() }))
+  // the files that read a fragment this stitch deletes; read before the stitch, while the fragments still exist
+  const readers = fragmentReaders(repo, plan.removed)
   // --dry writes nothing, so there is no stitched doc to lint: it reports `lint: []` and the real run reports the findings
-  if (f.dry === true || touched.length === 0) return result({ ok: true, dry: f.dry === true, ...plan, reconcile, lint: [], committed: false })
+  if (f.dry === true || touched.length === 0) return result({ ok: true, dry: f.dry === true, ...plan, reconcile, readers, lint: [], committed: false })
   const dirty = run(repo, ['-c', 'core.quotepath=off', 'status', '--porcelain', '--', ...touched])
   const unclean = dirty.out.split('\n').filter((l) => l.trim() !== '' && !l.startsWith('?? '))
   if (unclean.length > 0) throw refuse({ ok: false, why: 'commit or discard the changes to these docs and fragments first', dirty: unclean })
@@ -369,5 +388,5 @@ export function cmdStitch(f: Flags): Obj {
   const stitchedDocs = new Set(done.stitched.map((s) => s.doc))
   // against the head before the stitch, so only a failure the stitch caused is listed, never one the doc already had
   const lint = (cmdKnowledgeLint({ repo, base: before }).failures as Finding[]).filter((x) => x.new && stitchedDocs.has(x.path)).map((x) => ({ check: x.check, path: x.path, message: x.message }))
-  return result({ ok: true, dry: false, ...done, reconcile, lint, committed: true, head: run(repo, ['rev-parse', 'HEAD']).out })
+  return result({ ok: true, dry: false, ...done, reconcile, readers, lint, committed: true, head: run(repo, ['rev-parse', 'HEAD']).out })
 }

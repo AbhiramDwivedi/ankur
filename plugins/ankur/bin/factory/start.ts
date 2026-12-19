@@ -2,11 +2,12 @@
 // Moved unchanged from bin/factory.ts (0.31.0 item 5). Never imports factory.ts, whose top-level await would make an import
 // cycle.
 import path from 'node:path'
-import { accessSync, constants as fsConstants, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { accessSync, constants as fsConstants, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { CliError, configOf, flat, shellWord, isObj, listOf, need, parseLabel, readJson, refuse, str, usage } from '../core.ts'
 import type { Flags, Obj } from '../core.ts'
 import { releaseLease, takeLease, writeJsonAtomic } from '../lock.ts'
+import { runWorktreeSetup, setupFailure, setupScriptOf } from '../worktree-setup.ts'
 import { profilesOf } from '../worktypes.ts'
 import { parsePlan, planVerdict, unbannered } from '../../hooks/register.ts'
 import { goalOf, RUN_GOAL } from '../../hooks/intake.ts'
@@ -15,6 +16,7 @@ import { guardedOf, isTestPath, mergeIn, operationInProgress, ownsOutside } from
 import { clearJudged, CREW_STATE, followUpsOf, judgedOf, learnedOf, readQuiet, setCrewState } from './decisions.ts'
 import { redRecord } from './finish.ts'
 import { escalate, verifiedItems } from '../inbox.ts'
+import { approvedCosts } from '../guard.ts'
 import { buildPersonas } from './personas.ts'
 import { admission, heldOnBusy } from './admit.ts'
 import { excludeScratch } from './retire.ts'
@@ -24,8 +26,8 @@ import { archPath, baseOf, crewBranch as crewBranchOf, crewWorktree, gitOrFail, 
 import { loadPlan, patchPlan } from './plan-file.ts'
 import { docKeysOf, knowledgeArgsOf, settingsOf } from './settings.ts'
 import { appendDecision, appendEvent } from './log.ts'
-import { resolveCrewRepo } from './crew-repo.ts'
-import { modelsOf, roleDefaults, rolesWithTypes, scriptPathAuto } from './roles.ts'
+import { resolveCrewRepo, workspaceSessionOf, workspaceSessionRefusal } from './crew-repo.ts'
+import { crewScriptFor, modelsOf, roleDefaults, rolesWithTypes, scriptPathAuto } from './roles.ts'
 import { loadWarned, memberWarnings, roleWarnings, saveWarned, stressWarnings, useSessionStart } from './warnings.ts'
 
 // ==== start ====
@@ -67,20 +69,46 @@ export function membersOf(section: string | undefined, goalFile: string): { memb
   return { members }
 }
 
-// Creates the crew worktree on branch ankur-<slug> from the target head, or reuses it when it is already there.
-function ensureWorktree(repo: string, slug: string, target: string): string {
+// Creates the crew worktree on branch ankur-<slug> from the target head, or reuses it when it is already there; `created` says which.
+function ensureWorktree(repo: string, slug: string, target: string): { wt: string; created: boolean } {
   const wt = crewWorktree(repo, slug)
-  if (existsSync(wt)) return wt
+  if (existsSync(wt)) return { wt, created: false }
   mkdirSync(path.dirname(wt), { recursive: true })
   const branch = crewBranchOf(repo, slug)
   const exists = run(repo, ['rev-parse', '-q', '--verify', `refs/heads/${branch}`]).status === 0
   gitOrFail(repo, exists ? ['worktree', 'add', '-q', wt, branch] : ['worktree', 'add', '-q', '-b', branch, wt, target])
-  return wt
+  return { wt, created: true }
+}
+
+// The crew's last run of the project's worktree setup, <dir>/crews/<slug>/worktree-setup.json {ok, exit, at, worktree}. It is written
+// as not ok before the script starts, so a start that dies mid-setup leaves a setup that never succeeded.
+const SETUP_FILE = (dir: string, slug: string): string => `${CREW_STATE(dir, slug)}/worktree-setup.json`
+// Runs the repo's .claude/worktree-setup.* (bin/worktree-setup.ts) on a crew worktree start has just made, or on a reused one whose
+// setup never succeeded (its record says not ok), so a failed setup runs again on the next start. A reused worktree with no record
+// predates this and is left as it is. A repo with no script changes nothing. Returns the refused entry when the setup failed, so the
+// crew is not launched: its reason carries the exit and the tail of the script's output.
+export function crewSetupRefusal(dir: string, repo: string, slug: string, wt: string, created: boolean, platform: NodeJS.Platform = process.platform): Obj | undefined {
+  if (setupScriptOf(repo, platform) === undefined) return undefined
+  const rec = readQuiet(SETUP_FILE(dir, slug))
+  const failedHere = isObj(rec) && rec.ok !== true && typeof rec.worktree === 'string' && rec.worktree === flat(wt)
+  if (!created && !failedHere) return undefined
+  mkdirSync(CREW_STATE(dir, slug), { recursive: true })
+  writeJsonAtomic(SETUP_FILE(dir, slug), { ok: false, exit: null, at: new Date().toISOString(), worktree: flat(wt), running: true })
+  const r = runWorktreeSetup({ repo, wt, name: path.basename(wt), log: `${CREW_STATE(dir, slug)}/worktree-setup.log`, platform })
+  if (r === undefined) return undefined
+  writeJsonAtomic(SETUP_FILE(dir, slug), { ok: r.ok, exit: r.exit, at: new Date().toISOString(), worktree: flat(wt), ...(r.slot !== undefined ? { slot: r.slot, portBase: r.portBase } : {}), ...(r.why !== undefined ? { why: r.why } : {}) })
+  if (r.ok) {
+    appendDecision(dir, `crew ${slug}: ran ${path.basename(r.script)} in ${path.basename(wt)} | slot ${r.slot}, ports ${r.portBase}-${(r.portBase ?? 0) + 9}${r.pids.length > 0 ? `; it left running ${r.pids.join(', ')}` : ''}`)
+    return undefined
+  }
+  appendDecision(dir, `crew ${slug}: not started, ${setupFailure(r, wt)} | the next start runs it again`)
+  return { slug, reason: `${setupFailure(r, wt)}. The crew was not started; fix the script or what it needs, then run start again, which runs the setup again. The output ends:\n${r.output}`, setup: { exit: r.exit, output: r.output, log: flat(r.log) } }
 }
 
 // Claims a planned crew under the plan lock (planned to running, only if plan.json still says planned), then creates
-// its worktree. Undefined when another process claimed the crew first. A worktree failure hands the claim back before it throws.
-function claimedWorktree(dir: string, repo: string, slug: string, target: string): string | undefined {
+// its worktree and runs the project's worktree setup on it. Undefined when another process claimed the crew first; `refused` when the
+// setup failed. A worktree or setup failure hands the claim back (running to planned) before it throws or refuses.
+function claimedWorktree(dir: string, repo: string, slug: string, target: string): { wt: string } | { refused: Obj } | undefined {
   let won = false
   patchPlan(dir, (p) => {
     const e = p.crews.find((x: Obj) => isObj(x) && x.slug === slug)
@@ -90,12 +118,21 @@ function claimedWorktree(dir: string, repo: string, slug: string, target: string
     }
   })
   if (!won) return undefined
+  const handBack = (): void => patchPlan(dir, (p) => { const e = p.crews.find((x: Obj) => isObj(x) && x.slug === slug); if (e !== undefined && e.status === 'running') { e.status = 'planned' } })
+  let made: { wt: string; created: boolean }
+  let refused: Obj | undefined
   try {
-    return ensureWorktree(repo, slug, target)
+    made = ensureWorktree(repo, slug, target)
+    refused = crewSetupRefusal(dir, repo, slug, made.wt, made.created)
   } catch (err) {
-    patchPlan(dir, (p) => { const e = p.crews.find((x: Obj) => isObj(x) && x.slug === slug); if (e !== undefined && e.status === 'running') { e.status = 'planned' } })
+    handBack()
     throw err
   }
+  if (refused !== undefined) {
+    handBack()
+    return { refused }
+  }
+  return { wt: made.wt }
 }
 
 // A start that died after claimedWorktree set the crew running and before its spawn event leaves a
@@ -220,6 +257,8 @@ function crewEntry(c: StartCtx, crew: Obj, wt: string, extra: { resume: string |
     ux, livePage, direction: directionOf(c.dir, slug), members,
     // the crew contract (the goal file's ## Contract section, '' when it has none): the builder brief quotes it and ends on a self-check against it
     contract: (sections.Contract ?? '').trim(),
+    // the long-term costs the client already approved for this crew or its plan, only when there is one: QC reads them as approved scope
+    ...((costs) => (costs.length > 0 ? { approvedCosts: costs } : {}))(approvedCosts(c.repo, c.dir, slug)),
     // a crew in another repo of the workspace: its repo and target, so stage.js gives its members checkouts there
     ...(extra.cross === true ? { repo: c.repo, target: c.settings.target } : {}),
   }
@@ -287,7 +326,9 @@ const isCross = (e: unknown): boolean => isObj(e) && typeof e.repo === 'string' 
 function stageOut(c: StartCtx, entries: Obj[], projectManagers: Obj[], refused: Obj[], stale: Obj[], unfinished: Obj[], held: Obj[] = [], direct: Obj[] = []): Obj {
   const w = loadWarned(c.dir)
   const found = buildPersonas(c.repo, c.dir)
-  const warnings = [...stressWarnings(c, [...entries, ...projectManagers].map((e) => String(e.slug)), w), ...roleWarnings(c, entries, w, found.personas), ...memberWarnings(c, entries), ...found.warnings, ...draftQuestions(c, found.personas, entries)]
+  // a crew in another repo runs with that repo's personas (crewOnlyArgs), so their faults and fallbacks are named too
+  const crewRepoWarnings = [...new Set(entries.filter(isCross).map((e) => String(e.repo)))].filter((r) => r !== c.repo).flatMap((r) => buildPersonas(r, c.dir).warnings)
+  const warnings = [...stressWarnings(c, [...entries, ...projectManagers].map((e) => String(e.slug)), w), ...roleWarnings(c, entries, w, found.personas), ...memberWarnings(c, entries), ...found.warnings, ...crewRepoWarnings, ...draftQuestions(c, found.personas, entries)]
   saveWarned(c.dir, w)
   const ankur: Obj = { kind: 'stage', platform: process.platform, dir: c.dir, ...repoArgsOf(c.repo, c.dir, c.settings.target, found.personas), plugin: PLUGIN, reworkAllowance: intOr(c.plan.reworkAllowance, 1, 0), roles: c.roles, scriptPath: c.scriptPath, crews: entries, ...(typeof c.plan.approvedAt === 'string' ? { approvedAt: c.plan.approvedAt } : {}) }
   // one crew, in another repo: the whole output is that crew's, so the args are its repo's however the PM passes them
@@ -505,6 +546,8 @@ function unapprovedGoals(plan: Obj): Set<string> {
 }
 
 const isDirect = (crew: Obj): boolean => crew.process === 'solo' || crew.process === 'lean'
+// Whether a Workflow crew gives any member a Claude Code worktree: some role in the roles table has isolation worktree.
+const memberWorktrees = (roles: Obj): boolean => Object.values(roles).some((r) => isObj(r) && r.isolation === 'worktree')
 
 function cmdStartResume(f: Flags, home: StartCtx, slug: string, kind: string): Obj {
   // a crew in another repo resumes in that repo; every git step below runs there
@@ -512,6 +555,8 @@ function cmdStartResume(f: Flags, home: StartCtx, slug: string, kind: string): O
   const where = found === undefined ? { ctx: home, cross: false } : crewStartCtx(home, found)
   if ('error' in where) throw refuse({ slug, why: where.error })
   const c = where.ctx
+  const wsSession = where.cross ? undefined : workspaceSessionOf(home.repo)
+  if (wsSession !== undefined && memberWorktrees(home.roles)) throw refuse({ slug, why: workspaceSessionRefusal(wsSession, home.repo) })
   if (kind === 'lint') throw usage('--resume lint is retired: the knowledge lint no longer blocks a merge, so run `finish` (or `land`) instead')
   if (!['answers', 'merge-ready', 'stale'].includes(kind)) throw usage(`--resume needs answers, merge-ready or stale, got ${kind}`)
   // A solo or lean crew runs direct and merges with land, so it is never resumed (before any flag check)
@@ -577,7 +622,11 @@ function cmdStartResume(f: Flags, home: StartCtx, slug: string, kind: string): O
   const lease = takeLease(c.dir, `finisher-${slug}`)
   if (lease === null) throw refuse({ slug, why: 'finisher live' })
   try {
-    const wt = ensureWorktree(c.repo, slug, c.settings.target)
+    const made = ensureWorktree(c.repo, slug, c.settings.target)
+    const wt = made.wt
+    // the project's worktree setup, on a new worktree or one whose setup never succeeded; a failure refuses the resume
+    const setupDeny = crewSetupRefusal(c.dir, c.repo, slug, wt, made.created)
+    if (setupDeny !== undefined) return stageOut(c, [], [], [setupDeny], [], [])
     // the crew branch head before the sync, so stage.js knows whether the sync moved it
     const headBefore = gitOrFail(c.repo, ['rev-parse', `refs/heads/${crewBranchOf(c.repo, slug)}`])
     // the target goes into the crew branch as cmdSync does; a conflict is aborted (the worktree stays clean) and stage.js re-syncs it to the resolver
@@ -628,6 +677,8 @@ function cmdStartResume(f: Flags, home: StartCtx, slug: string, kind: string): O
     entry.headBefore = headBefore
     if (syncConflicts !== undefined) entry.syncConflicts = syncConflicts
     entry.freshAnswers = fresh
+    // red passed in an earlier run and tasks were finished since: stage.js does not run the red check again for an answer at red
+    if (done.length > 0 && metRedTimes(c.dir, slug).length > 0) entry.redPassed = true
     setCrewState(c.dir, slug, null)
     // A resume before `finish` has no ux report yet; the direction comes from the crew's agent results
     if (entry.direction === null) entry.direction = runDirectionOf(runs, slug)
@@ -702,17 +753,43 @@ function storedAnswers(dir: string, slug: string): StoredAnswer[] {
   return Array.isArray(v) ? v.filter((x): x is StoredAnswer => isObj(x) && typeof x.at === 'string' && typeof x.text === 'string').map((x) => ({ at: x.at, text: x.text, ...(x.role === 'tester' ? { role: 'tester' as const } : {}), after: typeof x.after === 'string' ? x.after : null, ts: typeof x.ts === 'string' ? x.ts : '' })) : []
 }
 
+// The times (ms) of the crew's met red checks: check records (cmdCheck, <dir>/checks/<slug>-<n>.json) with expect red, a non-zero
+// exit and no env verdict, as cmdCheck's own `ok` for red. A record holds no time of its own, so its file's mtime stands in: the
+// record is written once (flag wx) when the check runs.
+function metRedTimes(dir: string, slug: string): number[] {
+  const d = `${dir}/checks`
+  if (!existsSync(d)) return []
+  const re = new RegExp(`^${slug.replace(/[^a-z0-9-]/g, '\\$&')}-\\d+\\.json$`)
+  return readdirSync(d).filter((n) => re.test(n)).flatMap((n) => {
+    const v = readQuiet(`${d}/${n}`)
+    if (!isObj(v) || v.expect !== 'red' || !Number.isInteger(v.exit) || v.exit === 0 || v.env !== undefined) return []
+    try {
+      return [statSync(`${d}/${n}`).mtimeMs]
+    } catch {
+      return []
+    }
+  })
+}
+
 // The answers a resume hands stage.js: the new ones first, then each stored one that is still unbuilt and not repeated. A stored
 // answer at a task name is built once a run that started after it finished that task (doneTasks over the runs after `after`); a
-// built one is dropped, since re-sending it would re-run a finished task. An answer at a step name (red, split, green, qc, a
-// stress or UX step) is a standing ruling and always rides along. When `after` names no run of the crew, the answer counts as
+// built one is dropped, since re-sending it would re-run a finished task. A stored answer at red is spent once a red check met
+// after it was given (metRedTimes later than its `ts`): an answer at red makes stage.js run the red check again (chain), so
+// carrying it would re-run red on finished work at every later resume. Any other step answer (split, green, qc, a stress or UX
+// step) is a standing ruling and always rides along. When `after` names no run of the crew, the answer counts as
 // unbuilt: carrying a ruling twice costs one rerun, losing one costs a QC round.
 function carriedAnswers(dir: string, slug: string, fresh: Answer[], runs: WfRun[], from: number, wt: string, target: string, rebuild: boolean): Answer[] {
   const out: Answer[] = fresh.map((a) => ({ at: a.at, text: a.text, ...(a.role === 'tester' ? { role: 'tester' as const } : {}) }))
   const taskNames = new Set(rebuild ? plannerTasks(runs, slug).tasks.filter(isObj).map((t: Obj) => String(t.name)) : [])
   const builtAfter = new Map<string, string[]>()
+  let reds: number[] | undefined
   for (const a of storedAnswers(dir, slug)) {
     if (out.some((x) => sameAnswer(x, a))) continue
+    if (a.at === 'red' && a.ts !== '') {
+      const given = Date.parse(a.ts)
+      reds ??= metRedTimes(dir, slug)
+      if (Number.isFinite(given) && reds.some((t) => t > given)) continue
+    }
     if (taskNames.has(a.at)) {
       const at = a.after === null ? -1 : runs.findIndex((r) => r.id === a.after)
       if (at >= 0) {
@@ -806,6 +883,8 @@ export function cmdStart(f: Flags): Obj {
   const projectManagers: Obj[] = []
   const refused: Obj[] = []
   const entries: Obj[] = []
+  const wsSession = workspaceSessionOf(repo)
+  const sessionWorktrees = memberWorktrees(roles)
   const held: Obj[] = []
   const direct: Obj[] = []
   for (const crew of picked === undefined ? crews : [picked]) {
@@ -846,6 +925,12 @@ export function cmdStart(f: Flags): Obj {
       refused.push({ slug, reason: CROSS_PATH })
       continue
     }
+    // a crew of the home repo in a session that runs in a workspace folder: its members' Claude Code worktrees can't be made there.
+    // The direct and project manager paths always give agents such worktrees; a Workflow crew does when a role's isolation is worktree.
+    if (!where.cross && wsSession !== undefined && (sessionWorktrees || (isDirect(crew) && settings.merge !== 'single') || engineOf(sections, settings.merge, noWorkflow).engine !== 'workflow')) {
+      refused.push({ slug, reason: workspaceSessionRefusal(wsSession, repo) })
+      continue
+    }
     // A planned solo or lean crew runs direct; same planVerdict, no engine split, no ## Members check
     // Under merge single `land` refuses, so a solo or lean crew takes the project manager path like a full crew
     if (isDirect(crew) && settings.merge !== 'single') {
@@ -854,8 +939,13 @@ export function cmdStart(f: Flags): Obj {
         refused.push({ slug, reason: directVerdict.deny })
         continue
       }
-      const wt = claimedWorktree(dir, repo, slug, settings.target)
-      if (wt === undefined) continue // another start process claimed this crew first
+      const claim = claimedWorktree(dir, repo, slug, settings.target)
+      if (claim === undefined) continue // another start process claimed this crew first
+      if ('refused' in claim) {
+        refused.push(claim.refused)
+        continue
+      }
+      const wt = claim.wt
       crew.status = 'running'
       appendDecision(dir, `started direct crew ${slug} (process ${String(crew.process)}) in stage ${crew.stage} | worktree ${path.basename(wt)} from ${settings.target}`)
       slots--
@@ -892,8 +982,13 @@ export function cmdStart(f: Flags): Obj {
       continue
     }
     const cc = where.ctx
-    const wt = claimedWorktree(dir, cc.repo, slug, cc.settings.target)
-    if (wt === undefined) continue // another start process claimed this crew first
+    const claim = claimedWorktree(dir, cc.repo, slug, cc.settings.target)
+    if (claim === undefined) continue // another start process claimed this crew first
+    if ('refused' in claim) {
+      refused.push(claim.refused)
+      continue
+    }
+    const wt = claim.wt
     crew.status = 'running'
     appendEvent(dir, { event: 'spawn', crew: slug, agent: slug, agentId: null, type: 'workflow-crew', ...roleDefaults(roles, 'planner'), by: 'factory' })
     appendDecision(dir, `started workflow crew ${slug} in stage ${crew.stage}${goalOf(crew) === RUN_GOAL ? '' : ` of goal ${goalOf(crew)}`} | worktree ${path.basename(wt)} from ${cc.settings.target}${where.cross ? ` in ${cc.repo}` : ''}; the cap leaves ${slots - 1} slot(s)`)
@@ -956,7 +1051,8 @@ export function checkArgsFile(f: Flags): void {
 }
 
 // Bug P (0.33.0): a stage start without --slug writes <dir>/crews/<slug>/stage-args.json per claimed crew (the stage args with only
-// that crew), so the PM launches one Workflow per crew and finishes each as it returns. Returns the entries in plan order.
+// that crew) and that crew's stage script, so the PM launches one Workflow per crew and finishes each as it returns. Returns the
+// entries in plan order.
 function perCrewWorkflows(f: Flags, out: Obj): Obj[] {
   const ankur = out.ankur
   if (ankur?.kind !== 'stage' || !Array.isArray(ankur.crews) || ankur.crews.length === 0) return []
@@ -964,24 +1060,34 @@ function perCrewWorkflows(f: Flags, out: Obj): Obj[] {
   return (ankur.crews as Obj[]).map((e) => crewArgsFile(out, e))
 }
 
-// One crew's stage args file: the stage args with only crew e. A start and a resume both write it, so a rerun never keeps old content.
+// One crew's stage args file (the stage args with only crew e) and its crew stage script, which carries the same args
+// (crewScriptFor). The PM launches that script with empty workflowArgs, so no hook changes the Workflow call. A start and a resume
+// both write them, so a rerun never keeps old content.
 function crewArgsFile(out: Obj, e: Obj): Obj {
   const ankur = out.ankur
   const file = `${ankur.dir}/crews/${e.slug}/stage-args.json`
+  const args = { ...out, ankur: crewOnlyArgs(ankur, e) }
   try {
     mkdirSync(path.dirname(file), { recursive: true })
-    writeFileSync(file, JSON.stringify({ ...out, ankur: crewOnlyArgs(ankur, e) }) + '\n')
+    writeFileSync(file, JSON.stringify(args) + '\n')
   } catch (err) {
     throw usage(`cannot write ${flat(file)}: ${(err as Error).message}`)
   }
-  return { slug: e.slug, workflowArgs: { ankurFile: flat(file) } }
+  let scriptPath: string
+  try {
+    scriptPath = crewScriptFor(PLUGIN, String(ankur.scriptPath), String(ankur.dir), String(e.slug), args)
+  } catch (err) {
+    throw usage(`cannot write the stage script of crew ${String(e.slug)}: ${(err as Error).message}`)
+  }
+  return { slug: e.slug, scriptPath: flat(scriptPath), workflowArgs: {} }
 }
 
-// start --slug S --resume K without --args-file: the resumed crew's args file, and the workflowArgs that name it.
-function resumeWorkflowArgs(f: Flags, out: Obj): Obj | undefined {
+// The one crew's launch when the stage has exactly one crew and no per-crew workflows list (start --slug S, a resume): its
+// stage script and the empty workflowArgs that go with it.
+function singleCrewLaunch(out: Obj): Obj | undefined {
   const ankur = out.ankur
-  if (str(f, 'resume') === undefined || ankur?.kind !== 'stage' || !Array.isArray(ankur.crews) || ankur.crews.length !== 1) return undefined
-  return crewArgsFile(out, ankur.crews[0]).workflowArgs
+  if (ankur?.kind !== 'stage' || !Array.isArray(ankur.crews) || ankur.crews.length !== 1) return undefined
+  return crewArgsFile(out, ankur.crews[0])
 }
 
 export function argsFileOut(f: Flags, out: Obj): Obj {
@@ -989,8 +1095,9 @@ export function argsFileOut(f: Flags, out: Obj): Obj {
   if (p === undefined) {
     const wf = perCrewWorkflows(f, out)
     if (wf.length > 0) return { ...out, workflows: wf }
-    const resumed = resumeWorkflowArgs(f, out)
-    return resumed !== undefined ? { ...out, workflowArgs: resumed } : out
+    // start --slug S --resume K: the resumed crew's stage script and the workflowArgs to launch it with
+    const resumed = str(f, 'resume') === undefined ? undefined : singleCrewLaunch(out)
+    return resumed !== undefined ? { ...out, scriptPath: resumed.scriptPath, workflowArgs: resumed.workflowArgs } : out
   }
   if (!path.isAbsolute(p)) throw usage(`--args-file needs an absolute path, got ${p}`)
   try {
@@ -999,26 +1106,19 @@ export function argsFileOut(f: Flags, out: Obj): Obj {
   } catch (e) {
     throw usage(`cannot write ${flat(p)}: ${(e as Error).message}`)
   }
-  // A P inside the ankur dir is one the Workflow gate can read, so the PM passes {"ankurFile": P}
-  // instead of the object; outside it the gate refuses that form, so no workflowArgs and a warning instead
-  const real = (q: string): string => {
-    try {
-      return flat(realpathSync(q))
-    } catch {
-      return flat(path.resolve(q))
-    }
-  }
   const wf = perCrewWorkflows(f, out)
-  const ankurDir = real(path.resolve(startDirOf(f)))
-  const inside = `${real(path.dirname(p))}/${path.basename(p)}`.startsWith(`${ankurDir}/`)
   const short: Obj = {
     argsFile: flat(p), scriptPath: out.ankur.scriptPath, crews: out.ankur.crews.map((e: Obj) => e.slug), held: out.held, projectManagers: out.projectManagers, refused: out.refused, stale: out.stale, unfinished: out.unfinished,
-    warnings: inside ? out.warnings : [...out.warnings, `--args-file ${flat(p)} is outside the ankur dir ${ankurDir}, so the Workflow gate can't read it as args.ankurFile; pass the file's object as args.ankur inline`],
+    warnings: out.warnings,
   }
   if (out.direct !== undefined) short.direct = out.direct
   if (out.missingWorktrees !== undefined) short.missingWorktrees = out.missingWorktrees
-  // with a crew in another repo among several, only the per-crew args are right for each crew
-  if (inside && !(wf.length > 1 && (out.ankur.crews as Obj[]).some(isCross))) short.workflowArgs = { ankurFile: flat(p) }
+  // one crew: its stage script and workflowArgs at the top too; several crews launch only through workflows, one per entry
+  const one = wf.length === 1 ? wf[0] : wf.length === 0 ? singleCrewLaunch(out) : undefined
+  if (one !== undefined) {
+    short.scriptPath = one.scriptPath
+    short.workflowArgs = one.workflowArgs
+  }
   if (wf.length > 0) short.workflows = wf
   return short
 }

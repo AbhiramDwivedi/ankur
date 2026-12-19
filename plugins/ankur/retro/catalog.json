@@ -400,7 +400,7 @@
       "title": "The decisions.md stamp hook rewrote every Edit/Write input, so auto mode gave no verdict for the call and for other calls in the same response",
       "anchor": "gave no verdict for",
       "patterns": [
-        "gave no verdict for \\w+: a hook changed this call's input",
+        "gave no verdict for (?!Workflow\\b)\\w+: a hook changed this call's input",
         "gave no verdict for Agent: another call in this response was changed by a hook"
       ],
       "fix": "The hook refuses Edit and Write of decisions.md and names `factory.ts decide`, which stamps the line; it no longer rewrites a call's input (F-9).",
@@ -408,6 +408,22 @@
         "finding": "6e95264e-96a9-486a-9179-671d5920b67e/F-9",
         "date": "2026-11-07",
         "version": "0.19.0"
+      }
+    },
+    {
+      "id": "hook-rewrite-workflow-args",
+      "kind": "mechanical bug",
+      "title": "The Workflow gate expanded args.ankurFile into args.ankur and passed the changed call on, so auto mode refused to launch the stage Workflow",
+      "anchor": "a hook changed this call's input",
+      "patterns": [
+        "gave no verdict for Workflow: a hook changed this call's input",
+        "Workflow\\b.*a hook changed this call's input after auto mode reviewed it"
+      ],
+      "fix": "start writes each crew a stage script that carries its args (stage.js plus ankurStageArgs) and prints it with empty workflowArgs; the gate reads the args from the script and never changes the call, and it refuses args.ankurFile.",
+      "fixedBy": {
+        "finding": "client-feedback-2026-12-18/F-1",
+        "date": "2026-12-19",
+        "version": "0.50.1"
       }
     },
     {
