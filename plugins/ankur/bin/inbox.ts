@@ -3,15 +3,18 @@
 
 import { spawnSync } from 'node:child_process'
 import { createHash, randomInt } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { CliError, commonDir, runConfigOf, runHomeOf, flat, listOf, readText, refuse, sharedDir, str, usage, need } from './core.ts'
+import { CliError, commonDir, isObj, runConfigOf, runDirOf, runHomeOf, flat, listOf, readText, refuse, sharedDir, str, usage, need } from './core.ts'
 import { CODE_WORDS } from './inbox-words.ts'
 import { engineCloseCounts, runFinished } from './run-end.ts'
 import { appendDecision } from './factory/log.ts'
+import { crewRepoSpecError } from './factory/crew-repo.ts'
 import { readJsonl, withLock, writeJsonAtomic } from './lock.ts'
-import { proofTranscriptRoot, readProofFile } from './transcripts.ts'
+import { proofHomeDir, proofTranscriptRoot, readProofFile } from './transcripts.ts'
+import { homeSessionDir, insideFolder, parseWorkspacePick, safeName, samePath, WORKSPACE_FILE } from '../hooks/session-dir.ts'
+import type { WorkspacePick } from '../hooks/session-dir.ts'
 import type { Flags, Obj } from './core.ts'
 
 export type EscalateInput = { kind: string; title: string; detail?: string; crews?: string[]; ref?: string | null; blocking?: boolean; ownSession?: boolean; risk?: string; onYes?: string; onNo?: string }
@@ -293,7 +296,7 @@ function replyFails(repo: string, open: Obj, c: { decision: unknown; raiseUsd?: 
   if (showsItem(k, open).length === 0) return `the message just before the client's reply does not show ${id}`
   if (String(open.kind) === 'budget' && c.decision === 'approve' && c.raiseUsd === undefined) return `a budget approve by reply needs the amount the message that showed ${id} proposed`
   if (c.raiseUsd !== undefined && !shownAmounts(k, open).includes(Number(c.raiseUsd))) return `the message that showed ${id} does not propose the amount $${String(c.raiseUsd)} on the line that names it`
-  if (!ownsCwd(repo, k.row.cwd)) return 'the reply was typed in another repo'
+  if (!ownsCwd(repo, k.row)) return 'the reply was typed in another repo'
   return ''
 }
 
@@ -451,7 +454,7 @@ function cardFails(repo: string, open: Obj, c: { decision: unknown; raiseUsd?: u
       usd = shown[0]
     } else if (!shown.includes(usd)) return { why: `the card's question about ${id} does not propose the amount $${usd}` }
   }
-  if (!ownsCwd(repo, card.row.cwd)) return { why: 'the card was answered in another repo' }
+  if (!ownsCwd(repo, card.row)) return { why: 'the card was answered in another repo' }
   return { q, answer, ...(usd === undefined ? {} : { raiseUsd: usd }) }
 }
 
@@ -502,18 +505,76 @@ const commonOf = (dir: string): string | null => {
 /**
  * A typed line proves a resolve only for the repo its session ran in: inbox.jsonl is forgeable, so an open row copied from another repo
  * would otherwise be proved by that repo's typed line. The transcript row's cwd is the only repo binding the client's file holds. A cwd under
- * the repo (its worktrees included) or in the same git common dir passes; an existing cwd of another repo is refused. A row with no cwd, or
- * a cwd that no longer exists and is not under the repo, cannot be shown foreign and passes.
+ * the repo (its worktrees included) or in the same git common dir passes, and so does one in the run's home repo when `repo` is a crew repo
+ * bound to another repo's run (core.ts runHomeOf). A session started in a workspace folder also passes in the folders of its run's
+ * workspace (workspaceOwnsCwd). An existing cwd of any other repo is refused. A row with no cwd, or a cwd that no longer exists and is not
+ * under the repo, cannot be shown foreign and passes.
  */
-function ownsCwd(repo: string, cwd: unknown): boolean {
+function ownsCwd(repo: string, row: Obj): boolean {
+  const cwd = row.cwd
   if (typeof cwd !== 'string' || cwd === '') return true
   const c = flat(cwd).replace(/\/+$/, '')
-  const r = flat(repo).replace(/\/+$/, '')
-  if (c === r || c.startsWith(r + '/')) return true
+  const home = runHomeOf(repo)
+  const repos = home === undefined ? [repo] : [repo, home]
+  for (const one of repos) {
+    const r = flat(one).replace(/\/+$/, '')
+    if (c === r || c.startsWith(r + '/')) return true
+  }
   if (!existsSync(c)) return true
   const theirs = commonOf(c)
-  const ours = commonOf(r)
-  return ours === null || (theirs !== null && theirs === ours)
+  for (const one of repos) {
+    const ours = commonOf(one)
+    if (ours === null || (theirs !== null && theirs === ours)) return true
+  }
+  return workspaceOwnsCwd(home ?? repo, c, theirs, row.sessionId)
+}
+
+const realOrNull = (p: string): string | null => {
+  try {
+    return flat(realpathSync.native(p))
+  } catch {
+    return null
+  }
+}
+
+/**
+ * A session started in a workspace folder (a folder that is not a git repo but holds repos) runs its run in the repo it picked,
+ * while its own cwd, the one each transcript row records, is the workspace folder or wherever its Bash has gone since. A typed line of such a
+ * session is the run's when the session's pick (<home>/.claude/ankur/<session>/workspace.json, read under proofHomeDir) is the run's home
+ * repo `home`, the pick's folder is still outside git, and `c` (an existing cwd, `theirs` its git common dir) is inside that folder and is
+ * either in no git repo (the workspace folder itself, or a plain folder of it) or in a crew repo the session's plan names. A
+ * repo of the workspace the run does not cover stays foreign.
+ */
+function workspaceOwnsCwd(home: string, c: string, theirs: string | null, session: unknown): boolean {
+  if (typeof session !== 'string' || !SLUG_RE.test(session) || safeName(session) !== session) return false
+  let pick: WorkspacePick | undefined
+  try {
+    pick = parseWorkspacePick(readFileSync(`${homeSessionDir(proofHomeDir(), session)}/${WORKSPACE_FILE}`, 'utf8'))
+  } catch {
+    return false
+  }
+  if (pick === undefined) return false
+  const ours = commonOf(home)
+  const picked = realOrNull(pick.repo)
+  if (ours === null || picked === null || commonOf(picked) !== ours) return false
+  const ws = realOrNull(pick.workspace)
+  const here = realOrNull(c)
+  if (ws === null || here === null || commonOf(ws) !== null) return false
+  if (!samePath(ws, here) && !insideFolder(ws, here)) return false
+  if (theirs === null) return true
+  let plan: unknown
+  try {
+    plan = JSON.parse(readFileSync(`${runDirOf(home)}/${session}/plan.json`, 'utf8'))
+  } catch {
+    return false
+  }
+  if (!isObj(plan) || !Array.isArray(plan.crews)) return false
+  for (const crew of plan.crews) {
+    if (!isObj(crew) || typeof crew.repo !== 'string' || crew.repo === '' || crewRepoSpecError(crew.repo) !== undefined) continue
+    const top = realOrNull(path.join(ws, crew.repo))
+    if (top !== null && insideFolder(ws, top) && commonOf(top) === theirs) return true
+  }
+  return false
 }
 
 const norm = (s: string): string => s.trim().split(/\s+/).filter(Boolean).join(' ')
@@ -539,7 +600,7 @@ function proof(repo: string, open: Obj, c: { decision: unknown; raiseUsd?: unkno
       if (t[3] !== 'raise' || !/^\d+(\.\d+)?$/.test(t[4] ?? '') || Number(t[4]) !== c.raiseUsd) continue
       from = 5
     } else if (t[3] === 'raise' && /^\d+(\.\d+)?$/.test(t[4] ?? '')) continue // a typed raise is never dropped: a row without raiseUsd cannot stand for it
-    if (!ownsCwd(repo, k.row.cwd)) continue
+    if (!ownsCwd(repo, k.row)) continue
     found = { text: k.text, rest: t.slice(from).join(' '), at: k.at }
     if (!last) break
   }
@@ -563,9 +624,15 @@ export const typedAtOf = (resolve: Obj): number | undefined => TYPED_AT.get(reso
 // merge's patchPlan, which closeSessionItems follows at once). A later client or pm row overrides it (see verifiedItems).
 function engineCloseFails(repo: string, it: Item, r: Obj): string {
   const session = String(it.open.session)
-  const common = commonOf(repo)
-  if (common === null || !/^[A-Za-z0-9._-]+$/.test(session)) return 'the session run dir cannot be found'
-  const planFile = `${common}/ankur/${session}/plan.json`
+  // the run's ankur root, also when `repo` is a crew repo bound to another repo's run (a crew landed in another repo of a workspace)
+  let root: string | null
+  try {
+    root = runDirOf(repo)
+  } catch {
+    root = null // not a git repo: commonDir throws a usage error
+  }
+  if (root === null || !/^[A-Za-z0-9._-]+$/.test(session)) return 'the session run dir cannot be found'
+  const planFile = `${root}/${session}/plan.json`
   let plan: unknown
   let planMtimeMs: number
   try {
