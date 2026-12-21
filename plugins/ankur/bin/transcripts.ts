@@ -12,6 +12,10 @@ import type { FsLike } from './lock.ts'
 // the proof at a file of its own. Reading spend (transcriptsOf) grants no authority; a proof does.
 export const proofTranscriptRoot = (): string => flat(path.join(userInfo().homedir, '.claude', 'projects'))
 
+// The home the inbox proof reads a session's workspace pick under (<home>/.claude/ankur/<session>/workspace.json, hooks/session-dir.ts):
+// the OS user's home, never an env var, for the same reason as proofTranscriptRoot.
+export const proofHomeDir = (): string => flat(userInfo().homedir)
+
 // The one read of a transcript for the inbox proof (the tests stub it by re-export, so every proof read goes through it).
 export const readProofFile = (p: string, opts: { fs?: FsLike } = {}): Buffer => fn(opts.fs, 'readFileSync')(p) as Buffer
 

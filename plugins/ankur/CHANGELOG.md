@@ -2,6 +2,16 @@
 
 Newest first. The [README](README.md) covers what Ankur does and how to use it. The plugin was called truss before 0.36.0 and foundry before 0.12.0; entries below 0.36.0 use the old names. <!-- ankur-allow-truss --> Since 0.27.0, every entry uses the role names of the project manager rename: the project manager leads a crew, and the program manager (PM) is the main session.
 
+## 0.50.3 (2026-12-21)
+
+Runs started from a parent folder of repos take your approvals again.
+
+- **Approvals from a parent folder count.** When you start Claude Code in a folder that holds several repos, the session works in the repo it picked, but your typed approvals, plain replies and question cards come from the parent folder. Ankur refused them as typed in another repo, so a run there could not get past its first approval. They now count when they come from the parent folder, a plain folder in it, or a repo the run's plan has a crew in. A repo the run doesn't cover is still refused.
+- **Crews in other repos read your approvals.** A command running for a crew in another repo of the workspace now accepts approvals typed in the run's own repo.
+- **The run closes its items when the last crew lands in another repo.** Open non-blocking items closed at run end only when the last crew merged in the run's own repo; they now close wherever it merges.
+
+Update with `claude plugin marketplace update ankur`, then `claude plugin update ankur@ankur`, then restart Claude Code.
+
 ## 0.50.2 (2026-12-19)
 
 Ankur's hooks load again on Claude Code 2.1.353, so its gates are back on.
