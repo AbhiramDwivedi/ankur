@@ -15,7 +15,7 @@ import { acceptanceCommand, contractOf, goalSections, qcJudges } from './goal-fi
 import { guardedOf, isTestPath, mergeIn, operationInProgress, ownsOutside } from './crew.ts'
 import { clearJudged, CREW_STATE, followUpsOf, judgedOf, learnedOf, readQuiet, setCrewState } from './decisions.ts'
 import { redRecord } from './finish.ts'
-import { escalate, verifiedItems } from '../inbox.ts'
+import { escalate, resolveByRef, verifiedItems } from '../inbox.ts'
 import { approvedCosts } from '../guard.ts'
 import { buildPersonas } from './personas.ts'
 import { admission, heldOnBusy } from './admit.ts'
@@ -33,7 +33,7 @@ import { loadWarned, memberWarnings, roleWarnings, saveWarned, stressWarnings, u
 // ==== start ====
 
 // The engine a goal file asks for: workflow only when `## Engine` starts with the word workflow; else project manager with the reason.
-function engineOf(sections: Record<string, string>, merge: string, noWorkflow: boolean): { engine: 'workflow' | 'project-manager'; reason: string } {
+export function engineOf(sections: Record<string, string>, merge: string, noWorkflow: boolean): { engine: 'workflow' | 'project-manager'; reason: string } {
   if (merge === 'single') return { engine: 'project-manager', reason: 'merge mode single runs on the project manager path' }
   if (noWorkflow) return { engine: 'project-manager', reason: 'no Workflow tool in this session' }
   const text = sections.Engine
@@ -221,7 +221,7 @@ function labelsOfRuns(runs: WfRun[], slug: string): Record<string, number> {
   }
   return out
 }
-function crewEntry(c: StartCtx, crew: Obj, wt: string, extra: { resume: string | null; tasks?: unknown[]; done?: string[]; answers?: unknown[]; prior?: { at: string; branch: string }[]; runLabels?: Record<string, number>; cross?: boolean }): Obj {
+function crewEntry(c: StartCtx, crew: Obj, wt: string, extra: { resume: string | null; tasks?: unknown[]; done?: string[]; answers?: unknown[]; prior?: { at: string; branch: string }[]; runLabels?: Record<string, number>; checkout?: boolean }): Obj {
   const slug = String(crew.slug)
   const goalFile = `${c.dir}/goals/${slug}.md`
   const sections = goalSections(existsSync(goalFile) ? readFileSync(goalFile, 'utf8') : '')
@@ -259,8 +259,9 @@ function crewEntry(c: StartCtx, crew: Obj, wt: string, extra: { resume: string |
     contract: (sections.Contract ?? '').trim(),
     // the long-term costs the client already approved for this crew or its plan, only when there is one: QC reads them as approved scope
     ...((costs) => (costs.length > 0 ? { approvedCosts: costs } : {}))(approvedCosts(c.repo, c.dir, slug)),
-    // a crew in another repo of the workspace: its repo and target, so stage.js gives its members checkouts there
-    ...(extra.cross === true ? { repo: c.repo, target: c.settings.target } : {}),
+    // a crew in another repo of the workspace, or a home-repo crew of a session that runs in the workspace folder: its repo and
+    // target, so stage.js gives its members checkouts there (member-checkout) in place of Claude Code worktrees
+    ...(extra.checkout === true ? { repo: c.repo, target: c.settings.target } : {}),
   }
 }
 // The refusal reason for a goal file whose `## Acceptance test` section is malformed (not exactly one fenced code block), else
@@ -546,8 +547,6 @@ function unapprovedGoals(plan: Obj): Set<string> {
 }
 
 const isDirect = (crew: Obj): boolean => crew.process === 'solo' || crew.process === 'lean'
-// Whether a Workflow crew gives any member a Claude Code worktree: some role in the roles table has isolation worktree.
-const memberWorktrees = (roles: Obj): boolean => Object.values(roles).some((r) => isObj(r) && r.isolation === 'worktree')
 
 function cmdStartResume(f: Flags, home: StartCtx, slug: string, kind: string): Obj {
   // a crew in another repo resumes in that repo; every git step below runs there
@@ -555,8 +554,9 @@ function cmdStartResume(f: Flags, home: StartCtx, slug: string, kind: string): O
   const where = found === undefined ? { ctx: home, cross: false } : crewStartCtx(home, found)
   if ('error' in where) throw refuse({ slug, why: where.error })
   const c = where.ctx
-  const wsSession = where.cross ? undefined : workspaceSessionOf(home.repo)
-  if (wsSession !== undefined && memberWorktrees(home.roles)) throw refuse({ slug, why: workspaceSessionRefusal(wsSession, home.repo) })
+  // a home-repo crew resumed in a session that runs in the workspace folder: its members take member-checkouts, as a crew in
+  // another repo's do (a direct crew is refused below, and a project manager path crew was never spawned by the factory)
+  const checkout = where.cross || workspaceSessionOf(home.repo) !== undefined
   if (kind === 'lint') throw usage('--resume lint is retired: the knowledge lint no longer blocks a merge, so run `finish` (or `land`) instead')
   if (!['answers', 'merge-ready', 'stale'].includes(kind)) throw usage(`--resume needs answers, merge-ready or stale, got ${kind}`)
   // A solo or lean crew runs direct and merges with land, so it is never resumed (before any flag check)
@@ -660,7 +660,7 @@ function cmdStartResume(f: Flags, home: StartCtx, slug: string, kind: string): O
     const prior = rebuild ? priorBranches(runs.slice(plan.from), slug, wt, c.settings.target, done) : []
     // a new ruling at ux-review records the UX spend it was given at, before the entry reads it (uxRulingSpendOf)
     if (kind === 'answers' && (answers.slice(0, fresh) as Answer[]).some((a) => a.at === 'ux-review')) saveUxRuling(c.dir, slug)
-    const entry = crewEntry(c, crew, wt, { resume: kind, tasks, done, answers, prior, runLabels: labelsOfRuns(runs, slug), cross: where.cross })
+    const entry = crewEntry(c, crew, wt, { resume: kind, tasks, done, answers, prior, runLabels: labelsOfRuns(runs, slug), checkout })
     // review 2: what the crew's members reported before the restart (crew-learned) goes back in, so the knowledge step and QC still see
     // it; a result read earlier no longer holds for a crew that runs again
     entry.learned = learnedOf(c.dir, slug)
@@ -884,9 +884,9 @@ export function cmdStart(f: Flags): Obj {
   const refused: Obj[] = []
   const entries: Obj[] = []
   const wsSession = workspaceSessionOf(repo)
-  const sessionWorktrees = memberWorktrees(roles)
   const held: Obj[] = []
   const direct: Obj[] = []
+  const handOff: string[] = []
   for (const crew of picked === undefined ? crews : [picked]) {
     if (!startsNow(crew) || crew.status !== 'planned') continue
     // a picked crew is held with admission's reason rather than dropped: admission's parallelism is never above the cap,
@@ -925,10 +925,12 @@ export function cmdStart(f: Flags): Obj {
       refused.push({ slug, reason: CROSS_PATH })
       continue
     }
-    // a crew of the home repo in a session that runs in a workspace folder: its members' Claude Code worktrees can't be made there.
-    // The direct and project manager paths always give agents such worktrees; a Workflow crew does when a role's isolation is worktree.
-    if (!where.cross && wsSession !== undefined && (sessionWorktrees || (isDirect(crew) && settings.merge !== 'single') || engineOf(sections, settings.merge, noWorkflow).engine !== 'workflow')) {
+    // a crew of the home repo in a session that runs in a workspace folder: Claude Code can't make its agents' worktrees there. A
+    // Workflow crew's members take member-checkouts instead (its entry carries the repo); the direct and project manager paths give
+    // agents Claude Code worktrees, so those crews stay planned, and an inbox item asks for a session in the home repo
+    if (!where.cross && wsSession !== undefined && ((isDirect(crew) && settings.merge !== 'single') || engineOf(sections, settings.merge, noWorkflow).engine !== 'workflow')) {
       refused.push({ slug, reason: workspaceSessionRefusal(wsSession, repo) })
+      handOff.push(slug)
       continue
     }
     // A planned solo or lean crew runs direct; same planVerdict, no engine split, no ## Members check
@@ -995,7 +997,7 @@ export function cmdStart(f: Flags): Obj {
     slots--
     // a fresh start of the crew keeps nothing an older run of the same slug judged
     clearJudged(ctx.dir, String(crew.slug))
-    entries.push(crewEntry(cc, crew, wt, { resume: null, cross: where.cross }))
+    entries.push(crewEntry(cc, crew, wt, { resume: null, checkout: where.cross || wsSession !== undefined }))
   }
   // Running workflow crews that were already running before this call. --transcript T names the runs root (its parent); without it nothing can be read.
   const transcript = str(f, 'transcript')
@@ -1008,7 +1010,50 @@ export function cmdStart(f: Flags): Obj {
     if (st.kind === 'stale') stale.push({ slug: crew.slug, since: st.since })
     else if (st.kind === 'unfinished') unfinished.push({ slug: crew.slug, run: st.run })
   }
-  return stageOut(ctx, entries, projectManagers, refused, stale, unfinished, held, direct)
+  const out = stageOut(ctx, entries, projectManagers, refused, stale, unfinished, held, direct)
+  if (handOff.length > 0 && wsSession !== undefined) handOffItem(ctx, wsSession, handOff, refused, out)
+  // a session that is no workspace session started crews of the run: the hand-off a workspace session asked for has happened, so
+  // its item is done (a crew of the home repo the workspace session refused starts only from such a session)
+  else if (wsSession === undefined && entries.length + projectManagers.length + direct.length > 0) closeHandOff(ctx, out)
+  return out
+}
+
+// A home-repo crew that start refused in a workspace session (workspaceSessionRefusal) waits for a session started in the home repo,
+// which nothing starts by itself. A blocking item (the blocked kind always blocks) asks the client for it, so the run does not sit idle
+// unseen. It names no crew, so admission never holds the crews on it once that session runs start. It is raised once per run: any
+// item with its ref, open or resolved, stops a second one, so a later start in the workspace session never re-opens what the client
+// answered (an open one only gets the refused crews' item id). A failed open is a warning: the refusal still says what to do.
+const handOffRef = (c: StartCtx): string => `workspace-session:${path.posix.basename(flat(c.dir).replace(/\/+$/, ''))}`
+function handOffItem(c: StartCtx, ws: string, slugs: string[], refused: Obj[], out: Obj): void {
+  const ref = handOffRef(c)
+  try {
+    const session = path.posix.basename(flat(c.dir).replace(/\/+$/, ''))
+    const had = [...verifiedItems(c.repo)].find(([, it]) => it.open.kind === 'blocked' && it.open.ref === ref && it.open.session === session)
+    if (had !== undefined) {
+      if (had[1].resolve === null) for (const r of refused) if (slugs.includes(String(r.slug))) r.item = had[0]
+      return
+    }
+    const esc = escalate(c.repo, c.dir, {
+      kind: 'blocked', title: `start Claude Code in ${path.posix.basename(flat(c.repo))} for its crews`, ref, ownSession: true,
+      risk: `Crews ${slugs.join(', ')} stay planned, and the run waits, until a Claude Code session started in ${flat(c.repo)} starts them`,
+      onYes: `You start Claude Code in ${flat(c.repo)} and run /ankur:run there to go on with this run, then mark it done`,
+      onNo: 'The crews stay planned until they are re-planned as process full with ## Engine workflow',
+      detail: `This session runs in the workspace folder ${ws}, which is not a git repo. Crews ${slugs.join(', ')} of the home repo run direct or on the project manager path, whose agents take Claude Code worktrees from the session's checkout, so start refused them here. Start Claude Code in ${flat(c.repo)} and run /ankur:run there to go on with this run; its start of these crews marks this item done. Or have them re-planned as process full with ## Engine workflow, so this session can run them.`,
+    })
+    for (const r of refused) if (slugs.includes(String(r.slug))) r.item = esc.id
+    if (!esc.deduped && esc.message !== undefined) out.warnings.push(esc.message)
+  } catch (e) {
+    out.warnings.push(`the inbox item asking for a session in ${flat(c.repo)} could not be opened (${(e as Error).message}); crews ${slugs.join(', ')} stay planned`)
+  }
+}
+// The hand-off item's done row once a session that is no workspace session starts the run's crews. A failure is a warning only.
+function closeHandOff(c: StartCtx, out: Obj): void {
+  try {
+    const ids = resolveByRef(c.repo, c.dir, 'blocked', handOffRef(c), `a session in ${flat(c.repo)} started the run's crews`)
+    if (ids.length > 0) appendDecision(c.dir, `hand-off item ${ids.join(', ')} done | a session in ${flat(c.repo)} started the run's crews`)
+  } catch (e) {
+    out.warnings.push(`the hand-off inbox item could not be marked done (${(e as Error).message}); resolve it by hand`)
+  }
 }
 
 // --args-file P (absolute): start writes its whole output to P, the same one line, and prints a short pointer instead,

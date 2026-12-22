@@ -35,6 +35,14 @@ const SCHEMA = {
   required: ['report', 'planJson', 'planMd'],
 }
 const linesOf = (text, re) => String(text ?? '').split('\n').map((l) => l.trim()).filter((l) => re.test(l))
+// A session started in a workspace folder (no git repo) runs every plan role with isolation none (factory plan-args sets it and passes
+// args.ankur.workspace), so its agents start in that folder: they read the repo at full paths and run git with -C.
+const WHERE = typeof F.workspace === 'string' && F.workspace
+  ? `This session runs in the workspace folder ${F.workspace}, which is not a git repo, so you get no worktree. The run's repo is ${F.repo}: read its files at full paths under it, and run every git command as \`git -C ${F.repo} <args>\`, never in the workspace folder.`
+  : ''
+// The designer's scratch folder in such a session: <repo>/.ankur-scratch/<last segment of the ankur dir>/ (the run's session id, or its
+// wave dir). plan-write removes it once the plan is written (bin/factory/plan.ts designerScratchOf).
+const SCRATCH = `${F.repo}/.ankur-scratch/${String(F.dir).replace(/\/+$/, '').split('/').pop()}/`
 
 function designerPrompt(extra) {
   return [
@@ -46,6 +54,7 @@ function designerPrompt(extra) {
     'The plan version is 4; give every crew a workType (one of feature, bugfix, migration, dependency, docs, refactor), and in an unattended run it is required.',
     'When the plan adds plugin entry files or modules, validate before review: run `claude plugin validate <plugin dir>`, and a plain `node` import of each changed shared module on a scratch layout (a temp copy of the plugin, no build step); fix what either reports.',
     'Every ux-on crew goal file gets a `## UX` section, and every file two crews of a stage touch gets an owner: write `Owner of <file>: <crew>` in plan.md.',
+    ...(WHERE ? [WHERE, `Write your scratch files under ${SCRATCH} in place of a worktree's \`.ankur-scratch/\`, and give that folder as plan-check's --dir.`, 'Give every crew of the home repo (one with no `repo` field) process `full`, never `solo` or `lean`, and plan it to run on the Workflow engine (its goal file\'s `## Engine` is `workflow`): a solo or lean crew runs direct and a project manager path crew\'s agents take Claude Code worktrees from the session\'s checkout, which this session does not have, so start refuses both here and plan-check refuses a solo or lean home crew.'] : []),
     ...(F.fix === true && typeof F.fixErrors === 'string' && F.fixErrors.trim() ? ['', 'The plan-check refused the earlier plan with these errors. Fix each one in the plan you return:', F.fixErrors.trim()] : []),
     ...(extra ? ['', extra] : []),
   ].join('\n')
@@ -60,6 +69,7 @@ function checkerPrompt(a) {
     'The client decides, not the project manager, when: you disagree with a verdict and the design engineer\'s reason does not settle it; a change breaks a declared principle; a change adds an external service or a recurring cost; or a change alters a stored data shape in a way that is hard to undo.',
     '',
     `Architecture doc: ${F.architecture}`,
+    ...(WHERE ? ['', WHERE] : []),
     '',
     'planJson:',
     a.planJson,

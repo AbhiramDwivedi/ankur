@@ -44,11 +44,12 @@ const DEBUG = "On a bug, reproduce it first with a test that fails, then fix the
 // Claude Code's own worktree guard (not a plugin) refuses a Bash command it can't show stays in the worktree; most of a
 // stage's refusals were these shapes (heredoc writes, compounds, cd, $VAR arguments, inline scripts naming git)
 const SHELL = "Your worktree is guarded by Claude Code: it refuses a Bash command it can't show stays inside the worktree, and each refusal costs a turn. Write and change files with the Write and Edit tools, never a shell heredoc (`cat > f <<'EOF'`). Run one plain command per Bash call: no `&&`, `;`, `cd`, for-loop or `$VAR` argument; give paths in full. Put a script in a file and run that, rather than feeding python or node inline text that names git. Quote a git format that holds parentheses. Never cd into the main checkout. Never pass `git -C` with the main checkout's path; read main's state from inside the worktree with `git show main:<path>` or `git log main`. Run tests and builds in the foreground with an explicit Bash timeout up to 600000; never sleep-poll a background task or misuse Monitor (pass its documented arguments only). Start a long-running process (a server, a watcher) only with Bash `run_in_background`, never `&`, `nohup`, `setsid` or `disown`: those escape the session and nothing can stop them. Stop it with TaskStop when you are done. Stop only a process you started, by its pid; never pkill or kill by pattern. Never skip or redirect git hooks: no `-c core.hookspath`, no `--no-verify`."
-// A crew in another repo of the workspace: its members that would take a Claude Code worktree work in a checkout that
-// `factory member-checkout` makes in the crew repo instead, because a Claude Code worktree forks from the session checkout. The
-// prompt builders write CHECKOUT where that checkout's path goes, and ask() puts the path in once it has the member's label.
+// A crew in a repo the session's folder is not in (another repo of the workspace, or the home repo of a session started in the
+// workspace folder): its members that would take a Claude Code worktree work in a checkout that `factory member-checkout` makes in
+// the crew repo instead, because a Claude Code worktree forks from the session checkout. The prompt builders write CHECKOUT where
+// that checkout's path goes, and ask() puts the path in once it has the member's label.
 const CHECKOUT = '@@ankur-checkout@@'
-const CROSS_SHELL = `Your checkout is in another repo of the workspace, so Claude Code's worktree guard does not watch it: keep to it yourself. Write and change files with the Write and Edit tools at full paths under ${CHECKOUT}, never a shell heredoc (\`cat > f <<'EOF'\`). Run git as one plain command, \`git -C ${CHECKOUT} <args>\`. Run a test, a build or any other project command as one Bash call \`cd ${CHECKOUT} && <command>\`, with nothing else chained; no \`;\`, for-loop or \`$VAR\` argument. Never write, cd into or run git in any other checkout or repo, the session's own folder included; read the crew repo's target with \`git -C ${CHECKOUT} show <target>:<path>\`. Quote a git format that holds parentheses. ${SHELL.slice(SHELL.indexOf('Run tests and builds'))}`
+const CROSS_SHELL = `Your checkout is in a repo the session's folder is not in, so Claude Code's worktree guard does not watch it: keep to it yourself. Write and change files with the Write and Edit tools at full paths under ${CHECKOUT}, never a shell heredoc (\`cat > f <<'EOF'\`). Run git as one plain command, \`git -C ${CHECKOUT} <args>\`. Run a test, a build or any other project command as one Bash call \`cd ${CHECKOUT} && <command>\`, with nothing else chained; no \`;\`, for-loop or \`$VAR\` argument. Never write, cd into or run git in any other checkout or repo, the session's own folder included; read the crew repo's target with \`git -C ${CHECKOUT} show <target>:<path>\`. Quote a git format that holds parentheses. ${SHELL.slice(SHELL.indexOf('Run tests and builds'))}`
 const PROOF = [
   'Every member report carries proof: the command and its output, before and after numbers, or a walk through the real flow. These are not evidence:',
   '',
@@ -364,7 +365,7 @@ function spawn(role, label, prompt, opts = {}) {
   if (fallback && Array.isArray(opts.fallbacks)) opts.fallbacks.push({ label, agentType, reason: fallback })
   const o = { label, agentType, model, effort }
   if (opts.schema) o.schema = opts.schema
-  // a member of a crew in another repo works in its member-checkout instead, so it takes no Claude Code worktree
+  // a member of a crew whose entry names its repo works in its member-checkout instead, so it takes no Claude Code worktree
   if (r.isolation === 'worktree' && opts.ownCheckout !== true) o.isolation = 'worktree'
   return agent(prompt, o)
 }
@@ -537,7 +538,8 @@ function admitRideOf(crew, label, title, persona = null, high = false) {
   }
 }
 
-// A crew in another repo of the workspace: its plan crew names `repo`, and start gives the entry that repo.
+// A crew whose members work in member-checkouts: start gives its entry the crew repo when the plan crew names another repo of the
+// workspace, or when the session runs in the workspace folder, which is no repo (a home-repo crew then).
 const isCrossCrew = (crew) => typeof crew.e.repo === 'string' && crew.e.repo !== ''
 // The checkout `factory member-checkout` makes for label: <crew repo>/.claude/worktrees/<crew branch>--<label>, on a branch of that
 // name. The double dash keeps it apart from every crew branch, since a slug never holds one.
@@ -546,7 +548,7 @@ function checkoutOf(crew, label) {
   const branch = `${crew.e.branch}--${label}`
   return { path: `${wt.slice(0, wt.lastIndexOf('/'))}/${branch}`, branch }
 }
-// A worktree-role member of a crew in another repo: it runs member-checkout first, then works only in that checkout. The shell
+// A worktree-role member of such a crew: it runs member-checkout first, then works only in that checkout. The shell
 // rules become the checkout's (a Claude Code worktree's guard does not apply) and CHECKOUT becomes the checkout's path.
 function crossPrompt(crew, label, prompt) {
   const co = checkoutOf(crew, label)
@@ -555,7 +557,7 @@ function crossPrompt(crew, label, prompt) {
   // stands in for the Workflow worktree its own-worktree check looks for
   const stress = prompt.startsWith('Stress test:')
   const head = [
-    `This crew's code is in ${crew.e.repo}, another repo of the workspace than the session's, so you get no worktree of your own from Claude Code. Your first step, before anything else, as one Bash call: ${cmd}`,
+    `This crew's code is in ${crew.e.repo}, a repo the session's folder is not in, so you get no worktree of your own from Claude Code. Your first step, before anything else, as one Bash call: ${cmd}`,
     `It makes your checkout ${co.path} on branch ${co.branch}, started from the crew branch ${crew.e.branch} (a checkout that is already there gets the crew branch merged in), and prints JSON. If "ok" is not true, stop with marker BLOCKED and quote what it printed.`,
     stress
       ? `From then on work only in that checkout: it is your own worktree for this brief. Run every git command there as \`git -C ${co.path} <args>\` and every other command as \`cd ${co.path} && <command>\`.`
@@ -568,7 +570,7 @@ function crossPrompt(crew, label, prompt) {
   const body = prompt.slice(nl + 1).split(WF_WORKTREE).join(cross).split(SHELL).join(CROSS_SHELL)
   return `${prompt.slice(0, nl)}\n${head}\n${body}`.split(CHECKOUT).join(co.path)
 }
-// Any other member of a crew in another repo works in the crew worktree, which is in the crew repo too: the shell rules are the
+// Any other member of such a crew works in the crew worktree, which is in the crew repo too: the shell rules are the
 // checkout's, with the crew worktree as the checkout.
 function crossCrewPrompt(crew, prompt) {
   return prompt.split(SHELL).join(CROSS_SHELL).split(CHECKOUT).join(String(crew.e.worktree))
@@ -1007,7 +1009,7 @@ const priorOf = (crew, at) => {
 // task committed on before it stopped (QUESTION, BLOCKED, PROPOSAL, CHECKPOINT). The new member's worktree forks from the
 // session checkout, not from that branch, so the step merges it too after the crew branch, or its commits are lost.
 function firstStep(e, prev) {
-  // a crew in another repo: the member's checkout starts from the crew branch, so only an earlier member's branch is merged
+  // a crew whose entry names its repo (member-checkouts): the checkout starts from the crew branch, so only an earlier member's branch is merged
   if (typeof e.repo === 'string' && e.repo !== '') {
     const tail = [`Work in your own checkout ${CHECKOUT}. The crew branch is ${e.branch}.`, '']
     if (typeof prev !== 'string' || prev === '' || prev === e.branch) return tail

@@ -39,29 +39,64 @@ export function runWorkspaceOf(dir: string): string | undefined {
 // that runs this command (CLAUDE_CODE_SESSION_ID, which Claude Code sets in a Bash call and a subagent inherits) holds a workspace pick
 // (`factory workspace --pick` refuses one in a git folder) whose repo is `home`, and the pick's folder is still outside git. Claude Code
 // makes a member's `isolation: "worktree"` worktree from the session's own checkout, so in such a session that fails with "Cannot create
-// agent worktree: not in a git repository" for a crew of the home repo. undefined when the session id is unset, when it holds no pick
-// for `home`, or when the folder is now in git: nothing is guessed from the run dir, since a later session may run the run from the repo.
+// agent worktree: not in a git repository" for a crew of the home repo: start gives a Workflow crew's members member-checkouts there
+// instead, as for a crew in another repo. undefined when the session id is unset, when it holds no pick for `home`, or when the folder
+// is now in git: nothing is guessed from the run dir, since a later session may run the run from the repo.
 export function workspaceSessionOf(home: string, env: Record<string, string | undefined> = process.env): string | undefined {
-  const sid = env.CLAUDE_CODE_SESSION_ID
-  if (sid === undefined || sid === '' || safeName(sid) !== sid) return undefined
+  const pick = sessionPickOf(env)
+  if (pick === undefined) return undefined
+  const picked = real(pick.repo)
+  const own = real(home)
+  if (picked === undefined || own === undefined || !samePath(picked, own)) return undefined
+  const ws = real(pick.workspace)
   try {
-    const p = `${homeSessionDir(env.HOME || env.USERPROFILE || os.homedir(), sid)}/${WORKSPACE_FILE}`
-    if (!existsSync(p)) return undefined
-    const pick = parseWorkspacePick(readFileSync(p, 'utf8'))
-    if (pick === undefined) return undefined
-    const picked = real(pick.repo)
-    const own = real(home)
-    if (picked === undefined || own === undefined || !samePath(picked, own)) return undefined
-    const ws = real(pick.workspace)
-    if (ws === undefined || git(ws, ['rev-parse', '--show-toplevel']).status === 0) return undefined
-    return ws
+    return ws === undefined || git(ws, ['rev-parse', '--show-toplevel']).status === 0 ? undefined : ws
   } catch {
     return undefined
   }
 }
-// The refusal for a crew of the home repo whose members would take Claude Code worktrees in a workspace session (workspaceSessionOf).
+// The workspace pick of the session that runs this command (CLAUDE_CODE_SESSION_ID, under HOME), or undefined.
+function sessionPickOf(env: Record<string, string | undefined>): { workspace: string; repo: string } | undefined {
+  const sid = env.CLAUDE_CODE_SESSION_ID
+  if (sid === undefined || sid === '' || safeName(sid) !== sid) return undefined
+  try {
+    const p = `${homeSessionDir(env.HOME || env.USERPROFILE || os.homedir(), sid)}/${WORKSPACE_FILE}`
+    return existsSync(p) ? parseWorkspacePick(readFileSync(p, 'utf8')) : undefined
+  } catch {
+    return undefined
+  }
+}
+// The repo a command with no --repo works in when its cwd is in no git repo: the picked repo of the session that runs it, when the cwd
+// is that pick's workspace folder or a folder inside it (the PM's own shell starts in the workspace folder) and no folder from the cwd
+// up to the workspace folder holds a .git entry. undefined otherwise, so a command run from some unrelated folder, or from a repo whose
+// git failed, is still refused.
+export function sessionPickRepo(cwd: string, env: Record<string, string | undefined> = process.env): string | undefined {
+  const pick = sessionPickOf(env)
+  if (pick === undefined) return undefined
+  const ws = real(pick.workspace)
+  const here = real(cwd)
+  const repo = real(pick.repo)
+  if (ws === undefined || here === undefined || repo === undefined) return undefined
+  if (!samePath(ws, here) && !insideFolder(ws, here)) return undefined
+  // a folder from the cwd up to the workspace folder that holds a .git entry (a dir, or a worktree's file) is a repo whose git failed:
+  // that is an error to show, never a reason to work in the picked repo instead
+  for (let d = here; ; d = path.dirname(d)) {
+    if (existsSync(`${d}/.git`)) return undefined
+    if (samePath(d, ws) || path.dirname(d) === d) break
+  }
+  try {
+    const top = git(repo, ['rev-parse', '--show-toplevel'])
+    return top.status === 0 && real(top.out) !== undefined && samePath(real(top.out) as string, repo) ? repo : undefined
+  } catch {
+    return undefined
+  }
+}
+// The usage error of a command with no --repo whose cwd is in no git repo and in no workspace the session picked a repo in.
+export const NO_REPO = "no --repo and the cwd is not in a git repository; in a workspace folder, pick the run's repo with `factory workspace --pick <repo> --dir <ankur dir>` or pass --repo"
+// The refusal for a crew of the home repo that start cannot give member-checkouts in a workspace session (workspaceSessionOf): a solo or
+// lean crew (direct) and a project manager path crew start their agents in Claude Code worktrees, which fork from the session's checkout.
 export const workspaceSessionRefusal = (ws: string, home: string): string =>
-  `this session runs in the workspace folder ${ws}, which is not a git repo, and Claude Code makes a member's worktree from the session's checkout, so this crew's members would fail with "Cannot create agent worktree: not in a git repository". Start Claude Code in the home repo ${flat(home)} and run start there; a crew in another repo of the workspace uses member-checkout and can start from here`
+  `this session runs in the workspace folder ${ws}, which is not a git repo, and this crew runs direct or on the project manager path, whose agents take Claude Code worktrees from the session's checkout, so they would fail with "Cannot create agent worktree: not in a git repository". Give it process full and ## Engine workflow so its members work in member checkouts, or start Claude Code in the home repo ${flat(home)} and run start there`
 
 export type CrewRepo = { repo: string; cross: boolean } | { error: string }
 

@@ -2,6 +2,18 @@
 
 Newest first. The [README](README.md) covers what Ankur does and how to use it. The plugin was called truss before 0.36.0 and foundry before 0.12.0; entries below 0.36.0 use the old names. <!-- ankur-allow-truss --> Since 0.27.0, every entry uses the role names of the project manager rename: the project manager leads a crew, and the program manager (PM) is the main session.
 
+## 0.50.4 (2026-12-22)
+
+One session started in a parent folder of repos now plans and builds the whole run.
+
+- **Home-repo crews build from the parent folder.** A session started in a folder that holds several repos could plan and approve a run, but refused to start any crew in the run's own repo, so the run waited for a second session that nobody started. Those crews now get their members' checkouts the way crews in other repos already do, at start and at resume.
+- **Planning works from the parent folder.** The design engineer no longer asks for a worktree there, so the plan no longer fails before it starts.
+- **Factory commands find the repo.** From the parent folder, commands that need a repo use the one the session picked, so you no longer add `--repo` to every call. A folder inside another repo is never mistaken for it.
+- **Any session can launch a crew's stage script.** Scripts are written where the session that resumes the run can reach them, not only in the folder of the session that planned it.
+- **Crews that still need the repo's own session say so.** A solo, lean or project-manager-path crew in the run's own repo still has to start from a session opened in that repo. Planning now flags solo and lean ones, and start raises one blocking inbox item for the run instead of waiting quietly. The item closes when a session in the repo starts a crew.
+
+Update with `claude plugin marketplace update ankur`, then `claude plugin update ankur@ankur`, then restart Claude Code.
+
 ## 0.50.3 (2026-12-21)
 
 Runs started from a parent folder of repos take your approvals again.

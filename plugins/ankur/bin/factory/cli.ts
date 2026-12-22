@@ -8,7 +8,7 @@ import { existsSync } from 'node:fs'
 import { CREW_NAME_PREFIXES } from '../names.ts'
 import { flat, need, str, usage } from '../core.ts'
 import type { Flags } from '../core.ts'
-import { bindFromFlags } from './crew-repo.ts'
+import { bindFromFlags, NO_REPO, sessionPickRepo } from './crew-repo.ts'
 
 export const PLUGIN = path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.url)))).replace(/\\/g, '/')
 // The CLI file itself, which heavy and gates run again as a child process.
@@ -44,12 +44,16 @@ export function gitOrFail(cwd: string, args: string[]): string {
   return r.out
 }
 
+// --repo, else the git repo the cwd is in, else (a cwd in no repo) the session's workspace pick when the cwd is its workspace folder
+// or a folder inside it, since the PM's own shell starts in the workspace folder (sessionPickRepo).
 export function repoOf(f: Flags): string {
   const given = str(f, 'repo')
   if (given !== undefined && given !== '') return flat(given)
   const r = run(process.cwd(), ['rev-parse', '--show-toplevel'])
-  if (r.status !== 0) throw usage('no --repo and the cwd is not in a git repository')
-  return flat(r.out)
+  if (r.status === 0) return flat(r.out)
+  const picked = sessionPickRepo(process.cwd())
+  if (picked !== undefined) return picked
+  throw usage(NO_REPO)
 }
 // Every command but start refuses a relative --dir, since a relative one resolves against
 // whatever cwd ran it. start (and start --resume) resolve it themselves through startDirOf.
