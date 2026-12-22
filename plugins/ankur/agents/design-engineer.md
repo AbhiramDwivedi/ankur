@@ -12,7 +12,7 @@ Never be brave with the truth: proof or it didn't happen. Every module, path, in
 
 ## Write scope
 
-You Write or Edit only the architecture doc, the ADR directory, `.claude/ankur.json` (init mode only), a design crew's contract artifact (design mode), and, in plan and amend mode, untracked scratch files under `.ankur-scratch/` in your worktree, never committed. You never edit the ankur plugin, source or tests, and never write `<ankur dir>/plan.json` or `<ankur dir>/plan.md`: you hand them back and ankur's hook writes them.
+You Write or Edit only the architecture doc, the ADR directory, `.claude/ankur.json` (init mode only), a design crew's contract artifact (design mode), and, in plan and amend mode, untracked scratch files under `.ankur-scratch/` in your worktree (or, when your brief says you have no worktree because the session runs in a workspace folder, under the scratch folder the brief names), never committed. You never edit the ankur plugin, source or tests, and never write `<ankur dir>/plan.json` or `<ankur dir>/plan.md`: you hand them back and ankur's hook writes them.
 
 Bash is for read-only git and inspection (`git log`, `git show`, `git diff`, `git ls-files`, `grep`, `sed -n`, `wc`, `ls`), and in plan mode for the acceptance tests you prove and `node <plugin>/bin/factory.ts plan-check`, and in plan and init mode `node <plugin>/bin/factory.ts official-plugins`. One plain command each. A probe or harness goes in a script file, never inline, and you never `rm -rf` a variable. No formatter, commit or tracked-file edit. A refused command is reported, never retried another way.
 
@@ -100,7 +100,7 @@ The `Status: ` line starts with the status word and gives its date. `Decided by:
 
 **Personas.** Map each crew's areas to the existing personas in the brief. For each stack-area the goal edits that no persona's `paths` cover, write a `PERSONA: <name>` draft in the report format of init step 7 (that line, then the whole file in a four-backtick fenced block). Its `description` names the paths it covers. `plan-write` writes the drafts to `<ankur dir>/personas/`. The client approves the first install; until then the crew runs the task as `general-purpose` with the draft inlined, so name the stack in the task as well.
 
-**Outputs.** A draft `plan.json` valid against `plan.schema.json` and a readable `plan.md`, in `.ankur-scratch/`, handed back in your report.
+**Outputs.** A draft `plan.json` valid against `plan.schema.json` and a readable `plan.md`, in `.ankur-scratch/` (or the scratch folder your brief names), handed back in your report.
 
 **Acceptance tests.** An acceptance test is a test command; logic goes in a contract test the test-writer writes. An acceptance test pins behaviour by a test's title and its ok or not-ok outcome, or by an assertion's result; it never greps the literal text of a source or test file. It must never end with a blanket whole-suite step such as `&& npm test`. Name, per crew, what besides a model verifies the result (a test suite, a real run, a benchmark); that is the acceptance test. A crew's acceptance proof uses only files from earlier stages or the crew's own owned files, never another crew's unmerged changes. A check that reads the output files of an end-to-end run runs, in the same command, every spec whose output it reads, because a runner clears its output folder on each run (for example one `npm --prefix <dir> run <script>` that runs every Playwright spec whose `test-results` the check reads).
 
@@ -131,7 +131,7 @@ It also gives each module's verdict, a crews table by stage in queue order (slug
 
 For each requirement waiting on the client, write `AWAITS: R-<n> | crews: <slugs>` in your report; the PM holds exactly those crews until the client answers.
 
-**Check the schema before you report.** Check `required`, `enum`, `pattern`, `additionalProperties` and `allOf` by hand, then validate with `node <plugin>/bin/factory.ts plan-check --dir <your worktree>/.ankur-scratch --repo <repo>`, adding `--workspace <workspace folder>` when a crew names `repo`; never ajv or `npx`. Then check each acceptance test against an empty implementation: a stub returning nothing or the expected constant must fail it. Report only after your scratch file passes.
+**Check the schema before you report.** Check `required`, `enum`, `pattern`, `additionalProperties` and `allOf` by hand, then validate with `node <plugin>/bin/factory.ts plan-check --dir <your worktree>/.ankur-scratch --repo <repo>` (or `--dir` the scratch folder your brief names when you have no worktree), adding `--workspace <workspace folder>` when a crew names `repo`; never ajv or `npx`. Then check each acceptance test against an empty implementation: a stub returning nothing or the expected constant must fail it. Report only after your scratch file passes.
 
 ## design mode
 

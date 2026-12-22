@@ -507,17 +507,18 @@ function finishRun(f: Flags, held: Map<string, string>): Obj {
   for (const s of out.merged) terminal.set(s, 'merged')
   const mainTop = worktreesOf(repo)[0]?.path ?? repo
   out.leftWorktrees.push(...sweepMembers({ dir, repo, target: settings.target, mainTop }, tdir, wfRun.id, terminal, out.merged))
-  // a terminal crew in another repo of the workspace: its member checkouts there, and a dropped crew's own worktree and branch
+  // a terminal crew's member checkouts (a crew in another repo of the workspace, or a home-repo crew a workspace session ran), and a
+  // dropped crew's own worktree and branch in another repo
   const present = new Set<string>()
   for (const c of loadPlan(dir).crews) {
     const why = isObj(c) && typeof c.slug === 'string' ? terminal.get(c.slug) : undefined
     if (why === undefined || why === 'merged') continue
     const where = resolveCrewRepo(dir, repo, c.repo)
-    if ('error' in where || !where.cross) continue
-    const cx: RetireCtx = { dir, repo: where.repo, target: settingsOf(where.repo, dir).target, mainTop: worktreesOf(where.repo)[0]?.path ?? where.repo }
+    if ('error' in where) continue
+    const cx: RetireCtx = where.cross ? { dir, repo: where.repo, target: settingsOf(where.repo, dir).target, mainTop: worktreesOf(where.repo)[0]?.path ?? where.repo } : { dir, repo, target: settings.target, mainTop }
     const crewBr = crewBranch(where.repo, c.slug)
     out.leftWorktrees.push(...retireCheckouts(cx, crewBr, { crew: c.slug, run: wfRun.id, why }))
-    if (why !== 'dropped') continue
+    if (why !== 'dropped' || !where.cross) continue
     const w = worktreesOf(where.repo).find((v) => v.branch === crewBr)
     const kept = w !== undefined ? retireWorktree(cx, w, { crew: c.slug, run: wfRun.id, why }) : run(where.repo, ['rev-parse', '--verify', '-q', `refs/heads/${crewBr}`]).status === 0 ? retireBranch(cx, crewBr, { crew: c.slug, run: wfRun.id, why, worktree: null }) : undefined
     if (kept !== undefined && w !== undefined) out.leftWorktrees.push({ path: w.path, branch: crewBr, why: kept })

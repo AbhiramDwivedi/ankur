@@ -679,6 +679,32 @@ export function closeIfRunEnded(repo: string, dir: string, plan: unknown): strin
   }
 }
 
+// The factory's own `done` row, by pm, for every open item of `kind` (one the pm may resolve) with `ref` raised by the dir's session, once
+// what it asked for has happened: the hand-off item of a workspace session (start, handOffItem) once a session in the home repo starts
+// the run's crews. Appends only, under the inbox lock, and drops each item's code sidecar. Returns the ids resolved.
+export function resolveByRef(repo: string, dir: string, kind: string, ref: string, note: string): string[] {
+  if (KINDS[kind]?.by !== 'any') throw usage(`${kind} is resolved by the client, not by pm`)
+  const session = sessionOf(dir)
+  const S = sharedDir(repo)
+  // a cheap look first: every start of a session in the repo calls this, and most runs never raised such an item
+  if (!existsSync(`${S}/inbox.jsonl`) || !readFileSync(`${S}/inbox.jsonl`, 'utf8').includes(JSON.stringify(ref))) return []
+  const done: string[] = []
+  withLock(S, 'inbox', () => {
+    for (const [id, it] of verifiedItems(repo)) {
+      if (it.resolve !== null || it.open.kind !== kind || it.open.ref !== ref || it.open.session !== session) continue
+      appendFileSync(`${S}/inbox.jsonl`, JSON.stringify({ v: 1, op: 'resolve', id, ts: new Date().toISOString(), session, decision: 'done', by: 'pm', note, quote: null }) + '\n')
+      done.push(id)
+      try {
+        unlinkSync(codeFile(flat(dir), id))
+      } catch {
+        // no sidecar, or it is already gone
+      }
+    }
+  })
+  for (const id of done) event(dir, { event: 'resolve', crew: 'main', id, decision: 'done', by: 'pm' })
+  return done
+}
+
 export function verifiedItems(repo: string): Map<string, Item> {
   // (the time of the typed line behind a counted resolve row is kept in typedAtOf, never in the row)
   const items = fold(readJsonl(`${sharedDir(repo)}/inbox.jsonl`).rows)

@@ -1,9 +1,9 @@
 // The plan commands: settings, plan-args, plan-write, plan-check and approve. Moved unchanged from bin/factory.ts (0.31.0
 // item 5). Never imports factory.ts, whose top-level await would make an import cycle.
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
-import { configOf, isObj, need, readText, refuse, str, usage } from '../core.ts'
+import { configOf, flat, isObj, need, readText, refuse, str, usage } from '../core.ts'
 import type { Flags, Obj } from '../core.ts'
 import { withLock } from '../lock.ts'
 import { profilesOf, workTypeErrors } from '../worktypes.ts'
@@ -22,8 +22,8 @@ import { docKeysOf, knowledgeArgsOf, settingsFor, settingsOf, validBranchName } 
 import { appendDecision } from './log.ts'
 import { rolesWithTypes, scriptPathAuto } from './roles.ts'
 import { contractOf, contractTextOf, goalSections, qcJudges } from './goal-file.ts'
-import { uxSaysOff } from './start.ts'
-import { crewRepoSpecError, resolveCrewRepo, runWorkspaceOf } from './crew-repo.ts'
+import { engineOf, uxSaysOff } from './start.ts'
+import { crewRepoSpecError, resolveCrewRepo, runWorkspaceOf, workspaceSessionOf } from './crew-repo.ts'
 
 export function cmdSettings(f: Flags): Obj {
   return settingsFor(f, repoOf(f))
@@ -65,10 +65,15 @@ export function cmdPlanArgs(f: Flags): Obj {
   const cfg = configOf(repo)
   // review 10: the product-owner plan review reads the feature map, so the key (default docs/features.md) goes along when that file exists
   const featureMap = docKeysOf(repo).featureMap ?? 'docs/features.md'
+  // a session that runs in a workspace folder has no checkout for Claude Code to fork a worktree from, so every plan role runs in
+  // none (a worktree role would fail with WorktreeIsolationError), and the workflow tells the designer and checker where the repo is
+  const ws = workspaceSessionOf(repo)
+  const roles = rolesWithTypes(PLUGIN, [], cfg.roles)
+  if (ws !== undefined) for (const r of Object.values(roles)) if (isObj(r) && r.isolation === 'worktree') r.isolation = 'none'
   return {
     ankur: {
       kind: 'plan', dir, repo, plugin: PLUGIN, schema: `${PLUGIN}/docs/plan.schema.json`, architecture: archPath(repo, cfg.architecture),
-      maxParallelCrews: intOr(cfg.maxParallelCrews, 4, 1), reworkAllowance: intOr(cfg.reworkAllowance, 1, 0), roles: rolesWithTypes(PLUGIN, [], cfg.roles),
+      maxParallelCrews: intOr(cfg.maxParallelCrews, 4, 1), reworkAllowance: intOr(cfg.reworkAllowance, 1, 0), roles, ...(ws !== undefined ? { workspace: ws } : {}),
       scriptPath: scriptPathAuto(PLUGIN, 'plan.js', str(f, 'scripts-dir'), repo, dir), personas: buildPersonas(repo, dir).personas, workTypes: profilesOf(cfg).profiles,
       ...(existsSync(`${repo}/${featureMap}`) ? { featureMap } : {}),
       // --fix: the plan-check errors the design engineer must fix; the workflow reads `fix` for its labels and `fixErrors` for the prompt
@@ -170,7 +175,23 @@ export function cmdPlanWrite(f: Flags): Obj {
   writeFileSync(`${dir}/plan.md`, md as string)
   const left = retirePlanRun(f, dir, run_.id)
   const drafts = writePersonaDrafts(repoOf(f), dir, message)
+  // the designer is done once its plan is written: the scratch folder a workspace session gave it goes (a --fix rerun makes it again)
+  const scratch = designerScratchOf(repoOf(f), dir)
+  if (scratch !== undefined) rmSync(scratch, { recursive: true, force: true })
   return { written: true, longTermCosts, ...(left.length > 0 ? { leftWorktrees: left } : {}), ...(drafts.personas.length > 0 ? { personas: drafts.personas } : {}), ...(drafts.covered.length > 0 ? { personaCovered: drafts.covered } : {}),...(drafts.problems.length > 0 ? { personaProblems: drafts.problems } : {}) }
+}
+
+// The scratch folder plan.js gives the design engineer of a session that runs in a workspace folder (it has no worktree):
+// <repo>/.ankur-scratch/<last segment of the ankur dir>/, the run's session id or its wave dir. undefined when there is none.
+export function designerScratchOf(repo: string, dir: string): string | undefined {
+  const last = path.basename(path.resolve(dir))
+  if (last === '' || !/^[A-Za-z0-9._-]+$/.test(last) || last === '.' || last === '..') return undefined
+  const p = `${flat(repo)}/.ankur-scratch/${last}`
+  try {
+    return statSync(p).isDirectory() ? p : undefined
+  } catch {
+    return undefined
+  }
 }
 
 // The `PERSONA: <name>` lines of a design engineer's report, each followed by its whole file in one fenced block. A block that is
@@ -416,9 +437,30 @@ export function cmdPlanCheck(f: Flags): Obj {
   // Crews may share files. Two crews' owns may overlap, in one stage or across goals, and no crew of a stage has to own a
   // rule file: each crew builds in its own worktree and they merge one at a time on the program manager's go-ahead.
   for (const e of profiles.errors) addOnce(e)
+  // A session that runs in a workspace folder (no checkout) gives a home-repo Workflow crew member checkouts, but start refuses a
+  // home crew whose agents would take Claude Code worktrees from the session's checkout: a solo or lean crew (direct, unless merge is
+  // single) and a project manager path crew (## Engine project-manager in its goal file, or merge single). A direct crew is an error,
+  // as for a crew in another repo: the design engineer gives it process full. A project manager path crew is a warning, since the
+  // design engineer cannot change its goal file's ## Engine or the merge mode, and start's hand-off item asks for a session in the repo.
+  const ws = repoDir === undefined ? undefined : workspaceSessionOf(repoDir)
+  const pmPath: string[] = []
+  if (ws !== undefined) {
+    const merge = typeof repoCfg.merge === 'string' && repoCfg.merge !== '' ? repoCfg.merge : 'sequential'
+    for (const c of crews) {
+      if ((c.repo !== undefined && c.repo !== '' && c.repo !== null) || (c.status !== 'planned' && c.status !== undefined)) continue
+      if ((c.process === 'solo' || c.process === 'lean') && merge !== 'single') {
+        errors.push(`${name(c)}: process ${String(c.process)} runs direct, whose agents take Claude Code worktrees from the session's checkout, but this session runs in the workspace folder ${ws}, which is not a git repo, so start refuses it here; a home-repo crew run from this session needs process full and ## Engine workflow`)
+        continue
+      }
+      const gf = typeof c.slug === 'string' && SLUG.test(c.slug) ? `${dirOf(f)}/goals/${c.slug}.md` : undefined
+      const sections = gf !== undefined && existsSync(gf) ? goalSections(readFileSync(gf, 'utf8')) : undefined
+      if (merge === 'single' || (sections !== undefined && engineOf(sections, merge, false).engine !== 'workflow')) pmPath.push(name(c))
+    }
+  }
   if (errors.length > 0) throw refuse({ ok: false, errors })
   const warnings = stageWarnings(dirOf(f), crews)
   if (crewRepoUnchecked.length > 0) warnings.push(`crews ${crewRepoUnchecked.join(', ')} name a repo, but this dir is no workspace run's and no --workspace was given, so those repos were not looked at; run plan-check --workspace <folder> to check them`)
+  if (pmPath.length > 0) warnings.push(`crews ${pmPath.join(', ')} of the home repo run on the project manager path, whose agents take Claude Code worktrees from the session's checkout, but this session runs in the workspace folder ${ws}, which is not a git repo, so start refuses them here and opens an item asking for a session started in ${repoDir}; give them ## Engine workflow (and a merge mode other than single) to run them from this session`)
   warnings.push(...contractWarnings)
   warnings.push(...sharedFileWarnings(dirOf(f), crews))
   // a bare-directory owns entry (`dir/`) is read as `dir/**` by owns-check and the stage split; say so, so a plan that meant it is explicit

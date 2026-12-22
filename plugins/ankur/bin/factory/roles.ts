@@ -8,6 +8,7 @@ import { CliError, flat, isObj, listOf, readJson, runDirOf, usage } from '../cor
 import type { Flags, Obj } from '../core.ts'
 import { transcriptsOf } from '../transcripts.ts'
 import { stageScriptWithArgs } from '../stage-script.ts'
+import { safeName } from '../../hooks/session-dir.ts'
 
 // The roles table from <plugin>/workflows/roles.json.
 export function readRoles(plugin: string): Obj {
@@ -79,7 +80,8 @@ export function scriptPathAuto(plugin: string, script: string, explicit: string 
   if (explicit !== undefined) return scriptPathFor(plugin, script, explicit)
   const sessionDir = sessionScriptsDir(repo, dir)
   if (sessionDir === undefined) return scriptPathFor(plugin, script, undefined)
-  const candidates = [sessionDir, `${flat(path.resolve(dir))}/scripts`, `${flat(os.tmpdir())}/ankur-scripts`]
+  // null: the session that runs this is another than the run's and its folder was not found, so <ankur dir>/scripts comes first
+  const candidates = [...(sessionDir === null ? [] : [sessionDir]), `${flat(path.resolve(dir))}/scripts`, `${flat(os.tmpdir())}/ankur-scripts`]
   for (const d of candidates) {
     try {
       return scriptPathFor(plugin, script, d)
@@ -102,12 +104,23 @@ export function crewScriptFor(plugin: string, scriptPath: string, ankurDir: stri
   writeFileSync(to, stageScriptWithArgs(readFileSync(`${plugin}/workflows/stage.js`, 'utf8'), args))
   return to
 }
-// The session scripts dir the Workflow tool accepts: <dirname of the main transcript>/<sid>/workflows/scripts, where <sid> is the path
-// segment directly under <git common dir>/ankur/ of the ankur dir (a wave subdir is allowed). undefined when the session is not found.
-export function sessionScriptsDir(repo: string, dir: string): string | undefined {
+// The session scripts dir the Workflow tool accepts: <dirname of the main transcript>/<sid>/workflows/scripts. <sid> is the session
+// that runs this command (CLAUDE_CODE_SESSION_ID) when its transcript is found: that session's Workflow tool launches the script, and a
+// session that resumes another session's run (one started in the home repo after the run was planned from a workspace folder) cannot
+// launch a script in the first session's folder. Without a session id, <sid> is the path segment directly under <git common dir>/ankur/
+// of the ankur dir (a wave subdir is allowed), the session the run dir is named after. undefined when the ankur dir is no run dir of
+// the repo or that session is not found; null when the session that runs this is another than the run's and its transcript is not
+// found, so the caller writes to <ankur dir>/scripts, which any session that resumes the run reads, rather than the run session's folder.
+export function sessionScriptsDir(repo: string, dir: string, env: NodeJS.ProcessEnv = process.env): string | null | undefined {
   const rel = path.relative(runDirOf(repo), path.resolve(dir))
   if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) return undefined
-  const sid = flat(rel).split('/')[0] as string
-  const main = transcriptsOf(sid).main
-  return main === null ? undefined : `${path.posix.dirname(flat(main))}/${sid}/workflows/scripts`
+  const runSid = flat(rel).split('/')[0] as string
+  const own = env.CLAUDE_CODE_SESSION_ID
+  if (own !== undefined && own !== '' && safeName(own) === own) {
+    const mine = transcriptsOf(own, env).main
+    if (mine !== null) return `${path.posix.dirname(flat(mine))}/${own}/workflows/scripts`
+    if (own !== runSid) return null
+  }
+  const main = transcriptsOf(runSid, env).main
+  return main === null ? undefined : `${path.posix.dirname(flat(main))}/${runSid}/workflows/scripts`
 }

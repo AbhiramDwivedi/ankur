@@ -3401,6 +3401,8 @@ export function registerGates(on: On): void {
   // A workspace session (session-dir.ts) has no repo at its cwd, so a crew's `isolation: "worktree"` would find none. When the
   // event's cwd is not in git and the session picked a repo, the event goes on with the picked repo as its cwd, so the
   // worktrees plugin, or Claude Code's own default, makes the worktree there. Every other event goes on unchanged.
+  // This is not relied on: a live workspace session's members still failed with "Cannot create agent worktree: not in a git
+  // repository", so start gives such a session's Workflow crews member checkouts and plan-args runs the plan roles with no isolation.
   on('classic.WorktreeCreate', async ($, e, next) => {
     const ev = e as unknown as { cwd?: unknown }
     const to = await safely($, 'workspace worktree', async () => {
