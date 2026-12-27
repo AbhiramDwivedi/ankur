@@ -636,10 +636,25 @@ function onlyLetThroughKeys(p: string, deleted: boolean, input: SelectInput): bo
   return changedKeys(before, after).every((k) => list.includes(k))
 }
 
+/** The command that runs test files given as arguments: `targetedTests.runner`, else `node --test` when package.json's test script uses it, else null. */
+export function runnerOf(config: TestsConfig, packageTest: string | null): string | null {
+  return typeof config.runner === 'string' && config.runner.trim() !== '' ? config.runner.trim() : /\bnode\s+--test\b/.test(packageTest ?? '') ? 'node --test' : null
+}
+
+/** package.json's scripts.test in `cwd`, or null when there is none or the file does not parse. */
+export function packageTestOf(cwd: string): string | null {
+  try {
+    const t = JSON.parse(readFileSync(path.join(cwd, 'package.json'), 'utf8'))?.scripts?.test
+    return typeof t === 'string' && t.trim() !== '' ? t : null
+  } catch {
+    return null
+  }
+}
+
 /** The selection for one diff: the targeted set and why, or the full suite and why. */
 export function selectTests(input: SelectInput): Selection {
   const { config } = input
-  const runner = typeof config.runner === 'string' && config.runner.trim() !== '' ? config.runner.trim() : /\bnode\s+--test\b/.test(input.packageTest ?? '') ? 'node --test' : null
+  const runner = runnerOf(config, input.packageTest)
   const full = typeof config.full === 'string' && config.full.trim() !== '' ? config.full.trim() : input.packageTest ? 'npm test' : undefined
   const fullWhy: string[] = []
   const why: string[] = []
@@ -756,13 +771,7 @@ export function selectTests(input: SelectInput): Selection {
 /** selectTests on a git checkout: the diff is base...HEAD; package.json's scripts.test names the runner and the full suite. */
 export function selectForCheckout(cwd: string, base: string, config: TestsConfig): Selection {
   const git = (args: string[]) => spawnSync('git', ['-c', 'core.quotepath=off', ...args], { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 })
-  let packageTest: string | null = null
-  try {
-    const t = JSON.parse(readFileSync(path.join(cwd, 'package.json'), 'utf8'))?.scripts?.test
-    packageTest = typeof t === 'string' && t.trim() !== '' ? t : null
-  } catch {
-    packageTest = null
-  }
+  const packageTest = packageTestOf(cwd)
   const full = typeof config.full === 'string' && config.full.trim() !== '' ? config.full.trim() : packageTest ? 'npm test' : undefined
   const diff = git(['diff', '--name-only', '-z', '--no-renames', `${base}...HEAD`])
   const ls = git(['ls-files', '-z'])

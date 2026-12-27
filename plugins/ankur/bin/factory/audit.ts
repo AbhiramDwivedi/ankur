@@ -10,14 +10,10 @@ import type { RunAgent, WfRun } from './runs.ts'
 import { intOr, run } from './cli.ts'
 import { appendDecision, appendEvent } from './log.ts'
 import { roleDefaults } from './roles.ts'
+import { resultText } from '../qc-report.ts'
 
 export type Audit = { label: string; why: string; slug?: string }
 
-const textOfResult = (r: unknown): string | undefined => {
-  if (typeof r === 'string') return r
-  if (isObj(r) && typeof r.report === 'string') return r.report
-  return r === undefined ? undefined : JSON.stringify(r)
-}
 
 // Pure role audit: qc must be ankur:qc-engineer and never use Write or Edit; stress must be ankur:stress-engineer or ankur:qc-engineer. Returns the reason, or undefined when the agent is fine.
 export function roleAudit(role: string, recordedType: string | undefined, toolNames: readonly string[], roles?: Obj): string | undefined {
@@ -119,12 +115,13 @@ export function recordRun(dir: string, wfRun: WfRun, crewSlugs: Set<string>, rol
       continue
     }
     if (!a.hasResult) continue
-    const text = textOfResult(a.result)
+    // a QC's typed answer is rendered to its text report here, from the journal's own record of it (qc-report.ts resultText)
+    const text = resultText(a.result, parsed.role)
     if (text === undefined) continue
     // The k-th distinct agentId under a label (journal `started` order) owns <label>.md for k=1 and <label>.run<k>.md for k>=2.
     const ids: string[] = []
     // Only an agentId that returned a result text has a report to file, so only it holds a rank (an interrupted one never competes).
-    for (const o of wfRun.agents) if (o.label === a.label && o.hasResult && textOfResult(o.result) !== undefined && !ids.includes(o.agentId)) ids.push(o.agentId)
+    for (const o of wfRun.agents) if (o.label === a.label && o.hasResult && resultText(o.result, parsed.role) !== undefined && !ids.includes(o.agentId)) ids.push(o.agentId)
     const rank = ids.indexOf(a.agentId) + 1
     const gate = parsed.role === 'qc' || parsed.role === 'stress'
     const file = `${dir}/reports/${slug}/${a.label}${rank >= 2 && !gate ? `.run${rank}` : ''}.md`

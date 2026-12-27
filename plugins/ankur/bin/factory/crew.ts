@@ -1,6 +1,7 @@
 // The crew git commands: sync, integrate, mark-merged, owns-check, owns-extend and tests-check. Moved unchanged from
 // bin/factory.ts (0.31.0 item 5). Never imports factory.ts, whose top-level await would make an import cycle.
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { acceptanceCommand } from './goal-file.ts'
 import path from 'node:path'
 import { configOf, isObj, need, refuse, repoPathOf, str, usage } from '../core.ts'
@@ -8,7 +9,7 @@ import type { Flags, Obj } from '../core.ts'
 import { withLock } from '../lock.ts'
 import { closeIfRunEnded } from '../inbox.ts'
 import { concludeFrontmatterMerge, docOfFragment } from '../fragments.ts'
-import { CREW_STATE, knowledgeShas } from './decisions.ts'
+import { CREW_STATE, knowledgeShas, readQuiet } from './decisions.ts'
 import { releaseSlot, runWorktreeSetup, setupFailure } from '../worktree-setup.ts'
 import { frontmatter, ownStampFragment, ruleBookkeepingOnly, withoutBookkeeping } from './rule-bookkeeping.ts'
 import { gateGit, knowledgeConfigRefusal, preMergeOf } from './knowledge-cmds.ts'
@@ -17,6 +18,7 @@ import { loadPlan, patchPlan, savePlan } from './plan-file.ts'
 import { docKeysOf, knowledgeCfgOf, settingsOf } from './settings.ts'
 import { appendDecision } from './log.ts'
 import { crewRepoOf } from './crew-repo.ts'
+import { removeWorktree } from './worktree-remove.ts'
 import { excludeScratch, retireCheckouts, worktreesOf } from './retire.ts'
 import { isAbsolutePath, safeName } from '../../hooks/session-dir.ts'
 
@@ -51,7 +53,7 @@ export function cmdSync(f: Flags): Obj {
     const conflicts = run(c.wt, ['diff', '--name-only', '--diff-filter=U']).out.split('\n').filter(Boolean)
     throw refuse({ merged: false, conflicts, inProgress, why: `a ${inProgress} is in progress in ${c.wt}; conclude or abort it before syncing ${c.target}` })
   }
-  return mergeIn(c.wt, [c.target])
+  return syncTarget(c)
 }
 // Commits in HEAD..branch whose message has a `Ankur-Crew:` or `Ankur-Role:` line that git's trailer parser doesn't see:
 // a blank line inside the trailer block, or between it and a later trailer. QC reads the role with
@@ -74,10 +76,10 @@ function notTarget(wt: string, target: string): string {
   const local = run(wt, ['rev-parse', '-q', '--verify', `refs/heads/${target}^{commit}`]).status === 0
   return local ? `refs/heads/${target}` : target
 }
-function untrailered(wt: string, target: string, branch: string): string[] {
+function untrailered(wt: string, target: string, branch: string, name: string = branch): string[] {
   const r = run(wt, ['log', '--no-merges', '--format=%H %s%x1f%(trailers:key=Ankur-Crew,valueonly)%(trailers:key=Truss-Crew,valueonly)%x1f%(trailers:key=Ankur-Role,valueonly)%(trailers:key=Truss-Role,valueonly)%x1e', `HEAD..${branch}`, '--not', notTarget(wt, target)]) // ankur-allow-truss
   // fail closed: an unreadable range (an unknown target, a bad branch) is no proof that every commit carries a trailer
-  if (r.status !== 0) throw refuse({ merged: false, conflicts: [], missingTrailers: [], why: `could not read the commits of ${branch} that ${target} does not hold, so their trailers are unchecked: ${r.err.trim().split('\n')[0] ?? ''}` })
+  if (r.status !== 0) throw refuse({ merged: false, conflicts: [], missingTrailers: [], why: `could not read the commits of ${name} that ${target} does not hold, so their trailers are unchecked: ${r.err.trim().split('\n')[0] ?? ''}` })
   return r.out.split('\x1e').map((rec) => rec.replace(/^\n/, '').split('\x1f')).filter((x) => x.length === 3)
     .filter(([, crew, role]) => String(crew).trim() === '' && String(role).trim() === '').map(([id]) => String(id))
 }
@@ -104,19 +106,402 @@ export function cmdIntegrate(f: Flags): Obj {
   if (inProgress !== undefined) {
     throw refuse({ merged: false, conflicts: [], inProgress, why: `a ${inProgress} is in progress in ${c.wt}; conclude or abort it before integrating ${branch}` })
   }
-  const trailers = unparsedTrailers(c.wt, c.target, branch)
+  // The branch is read once: every check below and the merge itself work on this one commit, so a branch that moves between the
+  // checks and the merge lands nothing that was not checked. A name that does not resolve goes on as it is and fails in the
+  // trailer read below, as before.
+  const resolved = run(c.wt, ['rev-parse', '--verify', '-q', '--end-of-options', `${branch}^{commit}`])
+  const tip = resolved.status === 0 && resolved.out !== '' ? resolved.out : branch
+  const trailers = unparsedTrailers(c.wt, c.target, tip)
   if (trailers.length > 0) throw refuse({ merged: false, conflicts: [], trailers })
-  const missingTrailers = untrailered(c.wt, c.target, branch)
+  const missingTrailers = untrailered(c.wt, c.target, tip, branch)
   if (missingTrailers.length > 0) throw refuse({ merged: false, conflicts: [], missingTrailers })
-  // A branch whose merge would leave the crew head's tree unchanged (one the head already holds, even after a
-  // rewrite split its commits) isn't merged. A conflict or a merge-tree failure falls back to the --no-ff merge below.
-  const mt = run(c.wt, ['merge-tree', '--write-tree', 'HEAD', branch])
-  const tree = mt !== undefined && mt.status === 0 ? mt.out.split('\n')[0]?.trim() : undefined
-  if (tree !== undefined && tree !== '') {
-    const now = run(c.wt, ['rev-parse', 'HEAD^{tree}'])
-    if (now.status === 0 && now.out === tree) return { merged: true, contained: true, head: gitOrFail(c.wt, ['rev-parse', 'HEAD']) }
+  // --role R: the role the engine started this branch's member with. The engine's word decides what the branch may
+  // change, never the Ankur-Role trailer its commits carry; without the flag (the project manager path) nothing here runs.
+  const role = str(f, 'role')
+  let keep: string[] = []
+  // The test-writer branches the stage says are still waiting (--testers-pending) whose commits this branch holds and the crew
+  // head lacks.
+  const waitingTesters = (): string[] => {
+    const at = gitOrFail(c.wt, ['rev-parse', 'HEAD'])
+    return (str(f, 'testers-pending') ?? '').split(',').map((b) => b.trim()).filter((b) => {
+      const t = b === '' ? '' : run(c.wt, ['rev-parse', '--verify', '-q', '--end-of-options', `${b}^{commit}`]).out
+      return t !== '' && t !== tip && Number(run(c.wt, ['rev-list', '--count', t, '--not', at, tip]).out) < Number(run(c.wt, ['rev-list', '--count', t, '--not', at]).out)
+    })
   }
-  return mergeIn(c.wt, ['--no-ff', branch])
+  const merge = (): Obj => {
+    // A branch whose merge would leave the crew head's tree unchanged (one the head already holds, even after a
+    // rewrite split its commits) isn't merged. A conflict or a merge-tree failure falls back to the --no-ff merge below.
+    const mt = run(c.wt, ['merge-tree', '--write-tree', 'HEAD', tip])
+    const tree = mt !== undefined && mt.status === 0 ? mt.out.split('\n')[0]?.trim() : undefined
+    if (tree !== undefined && tree !== '') {
+      const now = run(c.wt, ['rev-parse', 'HEAD^{tree}'])
+      if (now.status === 0 && now.out === tree) return { merged: true, contained: true, head: gitOrFail(c.wt, ['rev-parse', 'HEAD']) }
+    }
+    // the message names the branch, as git's own would; the merge takes the commit
+    const into = run(c.wt, ['symbolic-ref', '-q', '--short', 'HEAD']).out
+    const message = `Merge ${tip === branch || run(c.wt, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`]).status !== 0 ? branch : `branch '${branch}'`}${into === '' ? '' : ` into ${into}`}`
+    if (keep.length > 0) return { ...mergeKeeping(c.wt, tip, message, keep), testsKept: keep }
+    return mergeIn(c.wt, ['--no-ff', '-m', message, tip])
+  }
+  if (role !== undefined) {
+    if (!ENGINE_ROLES.includes(role)) throw usage(`--role must be one of ${ENGINE_ROLES.join(', ')}, got ${role}`)
+    // The record is read first, for every role. One that is broken, or that the branch's history has outrun, refuses the merge;
+    // so does a head whose recorded files are not as recorded: nothing is merged on top of content nobody may have written.
+    const rec = engineRecord(c.dir, c.slug)
+    if (rec.broken !== undefined) throw refuse({ merged: false, conflicts: [], role, why: rec.broken })
+    if (rec.rows.length === 0) openOlder(c)
+    const guard = guardedOf(c)
+    if (guard.unverifiable !== undefined) throw refuse({ merged: false, conflicts: [], role, why: guard.unverifiable })
+    if (guard.touched.length > 0) {
+      throw refuse({ merged: false, conflicts: [], role, touched: guard.touched, why: `files a test-writer landed are not as the engine recorded them: ${guard.touched.flatMap((t) => t.files as string[]).join(', ')}. Put each one back as recorded before any branch is merged` })
+    }
+    const at = gitOrFail(c.wt, ['rev-parse', 'HEAD'])
+    // A test-writer's commits enter only through that test-writer's own merge. So a branch that holds commits of another
+    // test-writer branch the stage says is still waiting is refused, and that branch goes first.
+    const first = waitingTesters()
+    if (first.length > 0) {
+      throw refuse({ merged: false, conflicts: [], role, testerFirst: first, why: `${branch} holds commits of a test-writer branch the engine has not merged yet (${first.join(', ')}); the test-writer's branch is merged first, so its files are on record` })
+    }
+    // And a branch of another role that holds commits which call themselves a test-writer's is refused outright, with or without
+    // --keep-tests. The label is the commit's own word, which grants nothing anywhere in this rule; here it can only refuse.
+    // A commit of such a branch whose role label is missing, or is not one a member of another role writes, is refused too:
+    // the engine cannot tell it from a test-writer's commit the branch was built on.
+    const { labelled, unlabelled } = role === 'tester' ? { labelled: [], unlabelled: [] } : roleLabels(c, at, tip)
+    if (unlabelled.length > 0) {
+      throw refuse({ merged: false, conflicts: [], role, unlabelled, why: `the engine started the member of ${branch} as a ${role}, and its branch holds commits whose Ankur-Role trailer is missing or is not builder, writer or resolver, which the engine cannot tell from a test-writer's: ${unlabelled.join('; ')}. A test-writer's commits enter only through that test-writer's own branch. Rerun the task on a branch whose every commit ends with the member's own Ankur-Crew and Ankur-Role trailers` })
+    }
+    if (labelled.length > 0) {
+      throw refuse({ merged: false, conflicts: [], role, testerCommits: labelled, why: `the engine started the member of ${branch} as a ${role}, and its branch holds commits a test-writer made that the engine has not merged: ${labelled.join('; ')}. A test-writer's commits enter only through that test-writer's own branch. Merge the test-writer's branch first, or rerun the task on a branch without them` })
+    }
+    // A test-writer branch the head already holds is merged as nothing only when the engine knows why the head holds it: its row
+    // is on record (asked for again), it was there when the record began, it is the target's own history the engine took in, or
+    // it is a head the engine itself made (a branch with no commit of its own). Anything else came in some other way, and what
+    // the test-writer landed can no longer be told.
+    const held = run(c.wt, ['merge-base', '--is-ancestor', tip, at]).status === 0
+    if (role === 'tester' && held) {
+      const rows = engineRecord(c.dir, c.slug).rows
+      const within = (rev: string): boolean => rev !== '' && run(c.wt, ['merge-base', '--is-ancestor', tip, rev]).status === 0
+      const known = rows.some((r) => (r.role === 'tester' && r.tip === tip) || (r.role === 'landed' && (r.head === tip || (r.branch === c.target && within(r.tip))))) || within((rows[0] as RoleRow).from)
+      if (!known) {
+        throw refuse({ merged: false, conflicts: [], role, unrecorded: tip, why: `the crew head already holds ${branch} (${tip}), and the engine never merged it: another member's branch brought in this test-writer's commits before the engine recorded them, so what the test-writer landed cannot be told. This needs the program manager` })
+      }
+    }
+    // The same holds for a test-writer branch the head holds in part: an earlier commit of its own line is in the head, and
+    // the branch has gone on since. Its own line is its first-parent line, down to the first commit the record knows (the
+    // record's start, the target, a recorded test-writer tip) or the crew branch's own line, which the engine never
+    // fast-forwards. What the earlier commits landed was never recorded, and a merge of the rest would not record it either.
+    if (role === 'tester' && !held) {
+      const rows = engineRecord(c.dir, c.slug).rows
+      const knownRevs = [...new Set([(rows[0] as RoleRow).from, notTarget(c.wt, c.target), ...rows.filter((r) => r.role === 'tester' || (r.role === 'landed' && r.branch === c.target)).map((r) => r.tip)])].filter((rev) => rev !== '' && run(c.wt, ['rev-parse', '--verify', '-q', '--end-of-options', `${rev}^{commit}`]).status === 0)
+      const own = run(c.wt, ['rev-list', '--first-parent', tip, '--not', ...knownRevs])
+      const line = run(c.wt, ['rev-list', '--first-parent', at, '--not', (rows[0] as RoleRow).from])
+      if (own.status !== 0 || line.status !== 0) throw refuse({ merged: false, conflicts: [], role, why: `could not read the commits of ${branch}, so what the crew head already holds of it is unchecked: ${(own.status !== 0 ? own : line).err.trim().split('\n')[0] ?? ''}` })
+      const crewLine = new Set([(rows[0] as RoleRow).from, ...line.out.split('\n').filter((x) => x !== '')])
+      const mine: string[] = []
+      for (const id of own.out.split('\n').filter((x) => x !== '')) {
+        if (crewLine.has(id)) break
+        mine.push(id)
+      }
+      const inHead = mine.filter((id) => run(c.wt, ['merge-base', '--is-ancestor', id, at]).status === 0)
+      if (inHead.length > 0) {
+        throw refuse({ merged: false, conflicts: [], role, unrecorded: inHead[0], why: `the crew head already holds earlier commits of ${branch} (${inHead.join(', ')}), and the engine never merged them: they came in some other way before the engine recorded them, so what the test-writer landed cannot be told. This needs the program manager` })
+      }
+    }
+    const bad = roleBreach(c, tip, role, str(f, 'tester-files') ?? '', guard)
+    if (role === 'tester' && bad.length > 0) {
+      throw refuse({ merged: false, conflicts: [], role, productTouched: bad, why: `the engine started the member of ${branch} as a test-writer, and its branch changes product code: ${bad.join(', ')}` })
+    }
+    if (bad.length > 0 && f['keep-tests'] !== true) {
+      throw refuse({ merged: false, conflicts: [], role, guardedTouched: bad, why: `the engine started the member of ${branch} as a ${role}, and its branch changes files a test-writer landed: ${bad.join(', ')}` })
+    }
+    keep = bad
+    // The row goes on record before the merge; a tester's row says how its files must read once the merge is in.
+    const expect = role === 'tester' && !held ? expectOf(c, at, tip, new Map(guard.record ?? []), 'tester') : undefined
+    recordRole(c, { branch, tip, role, from: at, at, ...(keep.length > 0 ? { kept: keep } : {}), ...(expect === undefined ? {} : { expect }) })
+    const done = merge()
+    // The merge is in (made here, already held, or concluded by a resolver before this call): a tester's row counts from here
+    // on, with or without a merge commit, and the head it left is one the engine made.
+    recordRole(c, { branch, tip, role: 'landed', from: at, head: gitOrFail(c.wt, ['rev-parse', 'HEAD']) })
+    return done
+  } else {
+    // A branch merged with no role, into a crew that has a record (a member whose role is none of the above): the engine is
+    // still the one that merges it, so the branch goes on record first, and a test-writer's commits may not ride in on it.
+    // The record is checked first, as for a branch with a role: a tip put on record over a head the engine cannot vouch for
+    // would vouch for what that head holds.
+    const rec = engineRecord(c.dir, c.slug)
+    if (rec.broken !== undefined) throw refuse({ merged: false, conflicts: [], why: rec.broken })
+    if (rec.rows.length === 0 && f['keep-tests'] === true) throw usage('--keep-tests needs --role, or a crew with an engine record')
+    if (rec.rows.length > 0) {
+      const guard = guardedOf(c)
+      if (guard.unverifiable !== undefined) throw refuse({ merged: false, conflicts: [], why: guard.unverifiable })
+      if (guard.touched.length > 0) {
+        throw refuse({ merged: false, conflicts: [], touched: guard.touched, why: `files a test-writer landed are not as the engine recorded them: ${guard.touched.flatMap((t) => t.files as string[]).join(', ')}. Put each one back as recorded before any branch is merged` })
+      }
+      const at = gitOrFail(c.wt, ['rev-parse', 'HEAD'])
+      const first = waitingTesters()
+      if (first.length > 0) {
+        throw refuse({ merged: false, conflicts: [], testerFirst: first, why: `${branch} holds commits of a test-writer branch the engine has not merged yet (${first.join(', ')}); the test-writer's branch is merged first, so its files are on record` })
+      }
+      // Its member's role is not one the engine names, so any role its commits name is taken, but not a test-writer's and not
+      // none: a commit with no role cannot be told from a test-writer's commit the branch was built on.
+      const { labelled, missing } = roleLabels(c, at, tip)
+      if (missing.length > 0) {
+        throw refuse({ merged: false, conflicts: [], unlabelled: missing, why: `${branch} is merged with no role, and it holds commits with no Ankur-Role trailer, which the engine cannot tell from a test-writer's: ${missing.join('; ')}. Rerun the task on a branch whose every commit ends with the member's own Ankur-Crew and Ankur-Role trailers` })
+      }
+      if (labelled.length > 0) {
+        throw refuse({ merged: false, conflicts: [], testerCommits: labelled, why: `${branch} is merged with no role, and it holds commits a test-writer made that the engine has not merged: ${labelled.join('; ')}. A test-writer's commits enter only through that test-writer's own branch. Merge the test-writer's branch first, or rerun the task on a branch without them` })
+      }
+      // And it changes no file a test-writer landed, as for a builder: refused, or merged without those changes.
+      const bad = roleBreach(c, tip, 'other', '', guard)
+      if (bad.length > 0 && f['keep-tests'] !== true) {
+        throw refuse({ merged: false, conflicts: [], guardedTouched: bad, why: `${branch} is merged with no role, and it changes files a test-writer landed: ${bad.join(', ')}` })
+      }
+      keep = bad
+      recordRole(c, { branch, tip, role: 'other', from: at, at, ...(keep.length > 0 ? { kept: keep } : {}) })
+    }
+  }
+  return merge()
+}
+// The roles the engine starts a branch's member with (workflows/roles.json): a test-writer is `tester`.
+const ENGINE_ROLES = ['tester', 'builder', 'writer', 'resolver']
+// The engine's record of who it spawned: one row per branch `integrate --role` accepted, written before the merge so
+// a merge the resolver concludes is attributed too. `from` is the crew head at that call; the first row's is where the record begins.
+const ROLES_FILE = (dir: string, slug: string): string => `${CREW_STATE(dir, slug)}/roles.jsonl`
+// One recorded file: its mode and blob, or null for a path that must not be there.
+export type Entry = { mode: string; blob: string } | null
+// A row of the engine's record. The `start` row opens it (`from`: the commit the record begins at). A tester row and a sync row
+// carry `expect`: how each file their merge may speak for must read once the merge is in (`at`: the head the merge was made on).
+// A `landed` row says the engine saw the merge of `tip` completed, at `head`.
+export type RoleRow = { branch: string; tip: string; role: string; from: string; at?: string; head?: string; kept?: string[]; expect?: Record<string, Entry>; oldTouched?: Obj[] }
+// A second mark that the crew has an engine record, kept outside the crew's state dir: with it and no readable record, the record
+// was lost, and nothing may fall back to what the commits say of themselves.
+const ENGINE_MARK = (dir: string, slug: string): string => `${dir}/engine/${slug}.json`
+// The engine's rows for a crew, read fail-closed. `rows` is [] only for a crew that never had a record (no file, no mark): the
+// project manager path, a direct crew, a crew an older engine started. `broken` says why the record cannot be used: one of the
+// file and the mark is there without the other, either cannot be read, a line of the file is no valid row, or the first row does
+// not begin where the mark says the record began.
+export function engineRecord(dir: string, slug: string): { rows: RoleRow[]; broken?: string } {
+  const bad = (why: string): { rows: RoleRow[]; broken: string } => ({ rows: [], broken: `the engine's role record of crew ${slug} ${why}` })
+  let mark: unknown
+  try {
+    mark = JSON.parse(readFileSync(ENGINE_MARK(dir, slug), 'utf8'))
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return bad(`has a mark that cannot be read (${ENGINE_MARK(dir, slug)}): ${(e as Error).message}`)
+    mark = undefined
+  }
+  let text: string
+  try {
+    text = readFileSync(ROLES_FILE(dir, slug), 'utf8')
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return bad(`cannot be read: ${(e as Error).message}`)
+    return mark === undefined ? { rows: [] } : bad(`is gone (${ROLES_FILE(dir, slug)}), though the engine started this crew`)
+  }
+  const isEntry = (e: unknown): boolean => e === null || (isObj(e) && typeof e.mode === 'string' && typeof e.blob === 'string')
+  const rows: RoleRow[] = []
+  for (const l of text.split('\n')) {
+    if (l.trim() === '') continue
+    let v: unknown
+    try {
+      v = JSON.parse(l)
+    } catch {
+      v = undefined
+    }
+    if (!isObj(v) || typeof v.tip !== 'string' || typeof v.role !== 'string' || typeof v.from !== 'string' || (v.expect !== undefined && !(isObj(v.expect) && Object.values(v.expect).every(isEntry)))) {
+      return bad(`holds a line that is no valid row (${ROLES_FILE(dir, slug)})`)
+    }
+    rows.push({ branch: String(v.branch), tip: v.tip, role: v.role, from: v.from, ...(typeof v.at === 'string' ? { at: v.at } : {}), ...(typeof v.head === 'string' ? { head: v.head } : {}), ...(Array.isArray(v.kept) ? { kept: v.kept.map(String) } : {}), ...(v.expect !== undefined ? { expect: v.expect as Record<string, Entry> } : {}), ...(Array.isArray(v.oldTouched) ? { oldTouched: v.oldTouched.filter(isObj) } : {}) })
+  }
+  if (rows.length === 0) return bad(`holds no valid row (${ROLES_FILE(dir, slug)})`)
+  if (!isObj(mark) || typeof mark.from !== 'string') return bad(`has no readable mark (${ENGINE_MARK(dir, slug)})`)
+  if (mark.from !== (rows[0] as RoleRow).from) return bad(`does not begin where its mark says it began (${mark.from})`)
+  return { rows }
+}
+// Whether the engine has (or had) a record of this crew: finish asks, to know which crews need the engine's gates.
+export const engineBuilt = (dir: string, slug: string): boolean => {
+  const r = engineRecord(dir, slug)
+  return r.rows.length > 0 || r.broken !== undefined
+}
+// Opens the record of a crew: the mark and a first row that say the record begins at `from`. factory start does it for every
+// crew it starts, before any member runs, with `from` the crew's base, so nothing in the crew is ever left to the trailer rule.
+// Whatever an earlier run of the same slug left (rows, a red proof) is dropped. `first` is only for a crew an older engine
+// started (openOlder).
+export function openEngineRecord(dir: string, slug: string, from: string, first: { expect?: Record<string, Entry>; oldTouched?: Obj[] } = {}): void {
+  for (const old of [ROLES_FILE(dir, slug), ENGINE_MARK(dir, slug), RED_PROOF_FILE(dir, slug)]) rmSync(old, { force: true })
+  mkdirSync(path.dirname(ENGINE_MARK(dir, slug)), { recursive: true })
+  mkdirSync(CREW_STATE(dir, slug), { recursive: true })
+  writeFileSync(ENGINE_MARK(dir, slug), JSON.stringify({ since: new Date().toISOString(), from }) + '\n')
+  writeFileSync(ROLES_FILE(dir, slug), JSON.stringify({ ts: new Date().toISOString(), branch: '', tip: '', role: 'start', from, ...first }) + '\n')
+}
+// A crew with no mark is one an older engine started. Its record begins at the head it has when the engine first merges a branch
+// under a role: the test files the trailer rule guards there are recorded as they are, and what that rule already reports as
+// touched stays reported. From then on the crew is under the one rule below.
+function openOlder(c: GuardCtx): void {
+  const old = byTrailers(c, 'HEAD')
+  const at = entriesAt(c.wt, 'HEAD', old.tests)
+  openEngineRecord(c.dir, c.slug, gitOrFail(c.wt, ['rev-parse', 'HEAD']), { expect: Object.fromEntries(old.tests.map((t) => [t, at.get(t) ?? null])), ...(old.touched.length > 0 ? { oldTouched: old.touched } : {}) })
+}
+// Appends one row. A broken record is never written to. A row already there is not added twice; a merge given up and asked for
+// again on a later head adds a row, and the later row speaks for its files.
+function recordRole(c: { dir: string; slug: string }, row: RoleRow): void {
+  const rec = engineRecord(c.dir, c.slug)
+  if (rec.broken !== undefined) throw refuse({ merged: false, conflicts: [], role: row.role, why: rec.broken })
+  if (rec.rows.length === 0) throw usage(`crew ${c.slug} has no engine record to add a row to`)
+  if (rec.rows.some((r) => r.tip === row.tip && r.role === row.role && (r.kept ?? []).join('\n') === (row.kept ?? []).join('\n') && (row.expect === undefined || JSON.stringify(r.expect) === JSON.stringify(row.expect)))) return
+  appendFileSync(ROLES_FILE(c.dir, c.slug), JSON.stringify({ ts: new Date().toISOString(), ...row, from: (rec.rows[0] as RoleRow).from }) + '\n')
+}
+const sameEntry = (a: Entry, b: Entry): boolean => (a === null || b === null ? a === b : a.mode === b.mode && a.blob === b.blob)
+// The mode and blob of each of `paths` at a commit or a tree. A path that is not there, or that is a directory, is left out.
+function entriesAt(wt: string, rev: string, paths: string[]): Map<string, Entry> {
+  const out = new Map<string, Entry>()
+  for (let i = 0; i < paths.length; i += 200) {
+    for (const line of gitOrFail(wt, ['ls-tree', '-z', rev, '--', ...paths.slice(i, i + 200)]).split('\0')) {
+      const tab = line.indexOf('\t')
+      if (tab < 0) continue
+      const [mode = '', type = '', blob = ''] = line.slice(0, tab).trim().split(' ')
+      if (type !== 'tree' && paths.includes(line.slice(tab + 1))) out.set(line.slice(tab + 1), { mode, blob })
+    }
+  }
+  return out
+}
+// What git itself makes of merging two commits: the tree, and the files it could not merge. undefined when it cannot say.
+function autoMerge(wt: string, p1: string, p2: string): { tree: string; conflicted: Set<string> } | undefined {
+  const r = run(wt, ['-c', 'core.quotepath=off', 'merge-tree', '--write-tree', '--name-only', '--no-messages', p1, p2])
+  const [tree = '', ...files] = r.out.split('\n').map((l) => l.trim()).filter(Boolean)
+  return (r.status === 0 || r.status === 1) && /^[0-9a-f]{40,64}$/.test(tree) ? { tree, conflicted: new Set(files) } : undefined
+}
+// How the files a merge may speak for must read once `tip` is merged into `at`, a head whose recorded files are all in order.
+// A tester's merge speaks for every path its branch changed: git's own merge of the two commits for that path, mode and blob;
+// where git cannot merge the path by itself, a path already on record keeps its record (so the resolution must leave it as it
+// was), a new test file must read as the tester's branch has it, and any other new file stays off the record (the resolver
+// joins it; the proof does not use it). A merge of the target speaks only for paths already on record
+// that the target changed, and only where git's own merge gives exactly the target's file: content of the target, not a mix.
+function expectOf(c: GuardCtx, at: string, tip: string, record: Map<string, Entry>, role: 'tester' | 'sync'): Record<string, Entry> {
+  const base = run(c.wt, ['merge-base', at, tip]).out
+  if (base === '') return {}
+  const changed = gitOrFail(c.wt, ['diff', '--name-only', '--no-renames', '-z', base, tip]).split('\0').filter(Boolean)
+  const auto = autoMerge(c.wt, at, tip)
+  // a tester's merge also speaks for what the merge itself moves (a path git carries along a rename on the other side)
+  const moved = role === 'tester' && auto !== undefined ? gitOrFail(c.wt, ['diff', '--name-only', '--no-renames', '-z', at, auto.tree]).split('\0').filter(Boolean) : []
+  const paths = role === 'tester' ? [...new Set([...changed, ...moved])] : changed.filter((p) => record.has(p))
+  if (paths.length === 0) return {}
+  const isTest = testFileRule(c.repo)
+  const merged = auto === undefined ? new Map<string, Entry>() : entriesAt(c.wt, auto.tree, paths)
+  const theirs = entriesAt(c.wt, tip, paths)
+  const out: Record<string, Entry> = {}
+  for (const p of paths) {
+    const clean = auto !== undefined && !auto.conflicted.has(p)
+    if (role === 'tester') {
+      if (clean) out[p] = merged.get(p) ?? null
+      else if (!record.has(p) && isTest(p)) out[p] = theirs.get(p) ?? null
+    } else if (clean && sameEntry(merged.get(p) ?? null, theirs.get(p) ?? null)) out[p] = theirs.get(p) ?? null
+  }
+  return out
+}
+// The commits of a branch that the crew head and the target lack, `<sha> <subject>` each: those whose own Ankur-Role
+// trailer says test-writer (a merge commit included), and those whose role is not one a member of another role writes
+// (builder, writer, resolver), a commit with no role among them. A merge commit with no role at all is git's own and is
+// passed over. Read only to refuse a branch of another role (cmdIntegrate), so a record that does not read as expected
+// counts as no known role. `missing` is the part of `unlabelled` with no role at all.
+const OTHER_ROLE_LABELS = ['builder', 'writer', 'resolver']
+const TESTER_LABELS = ['test-writer', 'tester']
+function roleLabels(c: { wt: string; target: string }, at: string, tip: string): { labelled: string[]; unlabelled: string[]; missing: string[] } {
+  const r = run(c.wt, ['log', '--format=%H%x1f%P%x1f%(trailers:key=Ankur-Role,valueonly,separator=%x2C)%x2C%(trailers:key=Truss-Role,valueonly,separator=%x2C)%x1f%s%x1e', tip, '--not', at, notTarget(c.wt, c.target)]) // ankur-allow-truss
+  if (r.status !== 0) throw refuse({ merged: false, conflicts: [], why: `could not read the commits of ${tip} the crew head does not hold: ${r.err.trim().split('\n')[0] ?? ''}` })
+  const labelled: string[] = []
+  const unlabelled: string[] = []
+  const missing: string[] = []
+  for (const rec of r.out.split('\x1e').map((x) => x.replace(/^\n/, '')).filter((x) => x !== '')) {
+    const x = rec.split('\x1f')
+    const name = `${x[0] ?? ''} ${x.slice(3).join(' ')}`.trim()
+    const whole = x.length >= 4 && /^[0-9a-f]{40,64}$/.test(String(x[0]))
+    const roles = whole ? String(x[2]).split(',').map((v) => v.trim().toLowerCase()).filter((v) => v !== '') : []
+    const merge = whole && String(x[1]).trim().split(/\s+/).length > 1
+    if (roles.some((v) => TESTER_LABELS.includes(v))) labelled.push(name)
+    else if (merge && roles.length === 0) continue
+    else if (roles.length === 0) (unlabelled.push(name), missing.push(name))
+    else if (!roles.every((v) => OTHER_ROLE_LABELS.includes(v))) unlabelled.push(name)
+  }
+  return { labelled, unlabelled, missing }
+}
+// Takes the target into the crew branch (factory sync, a resume). For a crew with a record whose files are in order, the merge is
+// put on record first, so the target's own changes to recorded files move the record with them.
+export function syncTarget(c: GuardCtx): Obj {
+  const rec = engineRecord(c.dir, c.slug)
+  if (rec.broken === undefined && rec.rows.length > 0) {
+    const g = guardedOf(c)
+    const tip = run(c.wt, ['rev-parse', '--verify', '-q', '--end-of-options', `${c.target}^{commit}`]).out
+    if (g.unverifiable === undefined && g.touched.length === 0 && tip !== '') {
+      const at = gitOrFail(c.wt, ['rev-parse', 'HEAD'])
+      const expect = expectOf(c, at, tip, new Map(g.record ?? []), 'sync')
+      if (Object.keys(expect).length > 0) recordRole(c, { branch: c.target, tip, role: 'sync', from: at, at, expect })
+    }
+    const done = mergeIn(c.wt, [c.target])
+    // the merge is in (now, or concluded by a resolver before this call): the row counts from here on
+    if (tip !== '') recordRole(c, { branch: c.target, tip, role: 'landed', from: '', head: gitOrFail(c.wt, ['rev-parse', 'HEAD']) })
+    return done
+  }
+  return mergeIn(c.wt, [c.target])
+}
+// The one notion of a test file every rule here shares (the guard, the role check at integrate, the red proof's file list):
+// isTestPath, or a `testGlobs` glob of the repo's .claude/ankur.json.
+function testFileRule(repo: string): (p: string) => boolean {
+  const globs = testGlobsOf(repo)
+  return (p: string): boolean => isTestPath(p) || globs.some((g) => path.matchesGlob(p, g))
+}
+// The `testGlobs` of .claude/ankur.json: the project's own names for its test files, beside isTestPath's.
+function testGlobsOf(repo: string): string[] {
+  try {
+    const g = configOf(repo).testGlobs
+    return Array.isArray(g) ? g.filter((x: unknown): x is string => typeof x === 'string' && x !== '') : []
+  } catch {
+    return []
+  }
+}
+// Product code, for the engine's role rule: a file with a code extension that is no test and no doc and not under .claude/, the
+// notion sourceChangesOf (check.ts) has of a source file. A manifest, a config in JSON or YAML and a doc are not product code.
+const CODE_EXT = /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|kts|rb|php|cs|c|cc|cpp|h|hpp|swift|scala|vue|svelte|sh|sql)$/
+// `git diff --name-status -M a b` as entries: the status (R keeps its score), the old path and the new one.
+function changesOf(wt: string, a: string, b: string): { st: string; from: string; to: string }[] {
+  return gitOrFail(wt, ['-c', 'core.quotepath=off', 'diff', '--name-status', '-M', a, b]).split('\n').filter((l) => l.trim() !== '').map((l) => {
+    const [st = '', p1 = '', p2 = ''] = l.split('\t')
+    return { st, from: p1, to: st.startsWith('R') || st.startsWith('C') ? p2 : p1 }
+  })
+}
+// What a branch changes (from where it left the crew branch to its tip) that its engine role may not: for a tester, product code
+// outside its task's files (`--tester-files`, comma separated paths or globs); for any other role, a recorded file, by any change
+// (an edit, a delete, a rename from or onto it, a mode change). Sorted, each path once; [] when the branch keeps to its role.
+function roleBreach(c: { repo: string; wt: string }, tip: string, role: string, testerFiles: string, guard: Guard): string[] {
+  const entries = changesOf(c.wt, gitOrFail(c.wt, ['merge-base', 'HEAD', tip]), tip)
+  const paths = [...new Set(entries.flatMap((e) => (e.st.startsWith('R') ? [e.from, e.to] : [e.to])))].sort()
+  if (role === 'tester') {
+    const isTest = testFileRule(c.repo)
+    const own = testerFiles.split(',').map((g) => g.trim()).filter(Boolean)
+    return paths.filter((p) => CODE_EXT.test(p) && !isTest(p) && !/^(docs?|\.claude)\//.test(p) && !own.some((g) => owned(p, g)))
+  }
+  const recorded = new Set(guard.tests)
+  return paths.filter((p) => recorded.has(p))
+}
+// `integrate --keep-tests`: merges the branch but keeps the crew's own version of each file in `keep` (the guarded test files the
+// branch changed), so a builder's change to a test-writer's file never lands. A file the crew head does not hold is left out.
+// A conflict in another file stays in progress for the resolver, with the kept files already put back.
+function mergeKeeping(wt: string, branch: string, message: string, keep: string[]): Obj {
+  const m = run(wt, ['-c', 'rerere.enabled=false', 'merge', '--no-ff', '--no-commit', '-m', message, branch])
+  if (run(wt, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).status !== 0) {
+    if (m.status !== 0) throw usage(`git merge --no-ff ${branch} failed: ${m.err || m.out}`)
+    return { merged: true, head: gitOrFail(wt, ['rev-parse', 'HEAD']) }
+  }
+  for (const p of keep) {
+    if (run(wt, ['cat-file', '-e', `HEAD:${p}`]).status === 0) gitOrFail(wt, ['checkout', 'HEAD', '--', p])
+    // git removes it, from the index and the worktree: git goes through no symlinked directory, which a plain unlink would
+    else run(wt, ['rm', '-f', '-q', '--', p])
+  }
+  const conflicts = run(wt, ['diff', '--name-only', '--diff-filter=U']).out.split('\n').filter(Boolean)
+  if (conflicts.length > 0) {
+    if (concludeFrontmatterMerge(wt).concluded) return { merged: true, head: gitOrFail(wt, ['rev-parse', 'HEAD']), frontmatterResolved: true }
+    throw refuse({ merged: false, conflicts })
+  }
+  gitOrFail(wt, ['-c', 'rerere.enabled=false', 'commit', '--no-edit', '--no-verify'])
+  return { merged: true, head: gitOrFail(wt, ['rev-parse', 'HEAD']) }
 }
 // `member-checkout --dir D --repo R --slug S --label L`: the checkout a member of crew S works in when the crew's code is in
 // another repo of the workspace, where a Claude Code worktree (which forks from the session checkout) can't go. It is
@@ -164,8 +549,7 @@ export function cmdMemberCheckout(f: Flags, platform: NodeJS.Platform = process.
   // (and its branch, when this call made it), so the next member-checkout makes it afresh and runs the setup again.
   const setup = runWorktreeSetup({ repo, wt, name: branch, log: `${CREW_STATE(dir, slug)}/worktree-setup-${label}.log`, platform })
   if (setup !== undefined && !setup.ok) {
-    run(repo, ['worktree', 'remove', '--force', wt])
-    run(repo, ['worktree', 'prune'])
+    removeWorktree(repo, wt, { force: true })
     releaseSlot(repo, wt, platform)
     if (!hasBranch) run(repo, ['branch', '-D', branch])
     appendDecision(dir, `crew ${slug}: member checkout ${branch} not made, ${setupFailure(setup, wt)} | the next member-checkout runs it again`)
@@ -390,12 +774,19 @@ function knowledgeDocs(c: { dir: string; repo: string; slug: string; wt: string;
 // edit, a later edit at the new path, and a delete are touches. A merge commit counts only for the files its resolution changed
 // (`--cc`), so integrating a tester's branch is no touch. History is what QC reads, so a later commit that restores the file
 // doesn't clear it.
+// For a crew the engine has a record of (engineRecord), the rule is the engine's one invariant (guardedOf below) and the body says
+// so with `by: "engine"`; it also carries `redProof`, whether the crew's red proof is current, due or waived (redProofState), so the
+// stage learns it from a call it already makes.
 export function cmdTestsCheck(f: Flags): Obj {
-  const { touched, tests, mislabelled } = guardedOf(crewCtx(f))
+  const c = crewCtx(f)
+  const { touched, tests, mislabelled, engine, unverifiable } = guardedOf(c)
+  // the engine's record of this crew cannot be used: nothing is checked from the commits' own labels in its place
+  if (unverifiable !== undefined) throw refuse({ ok: false, touched: [], tests: [], by: 'engine', unverifiable, why: unverifiable })
   // a warning, never a refusal; the key is absent when no test-writer commit holds a non-test file
   const warn = mislabelled.length > 0 ? { mislabelled } : {}
-  if (touched.length > 0) throw refuse({ ok: false, touched, tests, ...warn })
-  return { ok: true, tests, ...warn }
+  const more = engine === true ? { by: 'engine', redProof: redProofState(c) } : {}
+  if (touched.length > 0) throw refuse({ ok: false, touched, tests, ...warn, ...more })
+  return { ok: true, tests, ...warn, ...more }
 }
 
 // `commit-trailers --repo R [--commit SHA]`: the trailers git parses from one commit's message as JSON, so no caller parses
@@ -416,12 +807,214 @@ export function cmdCommitTrailers(f: Flags): Obj {
   const role = trailers.find((t) => t.key.toLowerCase() === 'ankur-role')?.value
   return { ok: true, commit: sha, trailers, ...(crew !== undefined ? { crew } : {}), ...(role !== undefined ? { role } : {}), unparsed }
 }
-// The one guarded-set rule, used by tests-check and by the start entry's `guarded`.
-export function guardedOf(c: { dir: string; slug: string; wt: string; target: string }): { touched: Obj[]; tests: string[]; mislabelled: Obj[] } {
-  const out = gitOrFail(c.wt, ['-c', 'core.quotepath=off', 'log', '--cc', '--name-status', '-M', '--format=%x00%H %(trailers:key=Ankur-Role,valueonly,separator=%x2C)%(trailers:key=Truss-Role,valueonly,separator=%x2C)', `${baseOf(c.wt, c.target)}..HEAD`]) // ankur-allow-truss
+// `record`: every recorded path with its entry; `landed`: the ones a merge put there (a tester's, the target's), which the red
+// proof lays down.
+type Guard = { touched: Obj[]; tests: string[]; mislabelled: Obj[]; engine?: true; record?: [string, Entry][]; landed?: [string, Entry][]; unverifiable?: string }
+type GuardCtx = { dir: string; slug: string; wt: string; target: string; repo: string }
+// The acceptance command of a crew: the goal file's, else the plan's. undefined when neither can be read.
+function acceptanceTextOf(c: { dir: string; slug: string }): string | undefined {
+  try {
+    const goalFile = `${c.dir}/goals/${c.slug}.md`
+    const fromGoal = existsSync(goalFile) ? acceptanceCommand(readFileSync(goalFile, 'utf8')) : undefined
+    const crew = loadPlan(c.dir).crews.find((x: unknown) => isObj(x) && x.slug === c.slug)
+    return typeof fromGoal === 'string' ? fromGoal : typeof crew?.acceptanceTest === 'string' ? crew.acceptanceTest : undefined
+  } catch {
+    return undefined
+  }
+}
+// The one test-protection rule, used by tests-check, integrate --role, sync, the red proof, finish and the start entry's
+// `guarded`. A crew that never had an engine record (the project manager path, a direct crew) is judged by its commits'
+// Ankur-Role trailers (byTrailers; `also` is a commit whose tree counts there when asking whether a named path exists).
+//
+// A crew with a record is under one invariant: every recorded file reads at the crew head exactly as recorded, mode and blob.
+// The record is the engine's own rows, written when it merges: each file a test-writer branch landed, test or support file
+// (expectOf), moved on only by another test-writer merge or by the target's own change to it. Beside those, each test file the
+// acceptance command names is on record as the crew's base has it (absent, if it is not there), until a test-writer lands it.
+// A row counts once the engine saw its merge completed (a `landed` row), or once its tip is part of the head; a merge it saw
+// completed must stay part of the head. Nothing is read from a commit's trailers, its message or the shape of a merge.
+// `touched` lists the recorded files that are not as recorded; putting a file back clears it. A crew whose record is lost,
+// unreadable or no longer part of the branch's history (the commit it began at is not an ancestor of HEAD) is `unverifiable`:
+// every caller refuses, none falls back to the trailers.
+export function guardedOf(c: GuardCtx, also?: string): Guard {
+  const rec = engineRecord(c.dir, c.slug)
+  const none = (why: string): Guard => ({ touched: [], tests: [], mislabelled: [], engine: true, unverifiable: why })
+  if (rec.broken !== undefined) return none(rec.broken)
+  if (rec.rows.length === 0) return byTrailers(c, 'HEAD', also)
+  const start = (rec.rows[0] as RoleRow).from
+  if (run(c.wt, ['merge-base', '--is-ancestor', start, 'HEAD']).status !== 0) {
+    return none(`the engine's role record of crew ${c.slug} began at ${start}, which is no ancestor of the crew head: the branch was rewritten, so who wrote its tests cannot be told`)
+  }
+  const partOfHead = (sha: string): boolean => run(c.wt, ['merge-base', '--is-ancestor', sha, 'HEAD']).status === 0
+  const seenDone = new Map(rec.rows.filter((r) => r.role === 'landed' && r.head !== undefined).map((r) => [r.tip, r.head as string]))
+  const landed = new Map<string, Entry>()
+  for (const r of rec.rows) {
+    if (r.expect === undefined) continue
+    if (r.role !== 'start') {
+      // A merge the engine saw completed counts, with or without a merge commit, and must still be part of the head: a branch
+      // rewritten past it is refused, never read with a smaller record. One it did not see completed counts once its tip is in.
+      const done = seenDone.get(r.tip)
+      if (done !== undefined && !partOfHead(done)) return none(`the merge of ${r.branch} that the engine recorded for crew ${c.slug} (${done}) is no longer part of the crew head: the branch was rewritten, so what its test-writers landed cannot be told`)
+      if (done === undefined) {
+        if (!partOfHead(r.tip)) continue
+        // first seen in (a resolver concluded the merge): noted, so a later rewrite cannot take it back out unseen
+        recordRole(c, { branch: r.branch, tip: r.tip, role: 'landed', from: start, head: gitOrFail(c.wt, ['rev-parse', 'HEAD']) })
+      }
+    }
+    for (const [p, e] of Object.entries(r.expect)) landed.set(p, e)
+  }
+  const outside = outsideEngine(c, start, engineRecord(c.dir, c.slug).rows)
+  if (outside !== undefined) return none(outside)
+  const record = new Map(landed)
+  const isTest = testFileRule(c.repo)
+  const named = [...new Set((acceptanceTextOf(c) ?? '').split(/[\s"'`;&|<>()=]+/).map((t) => t.replace(/^\.\//, '')).filter((t) => t !== '' && !isAbsolutePath(t) && !t.startsWith('-') && !t.split('/').includes('..') && isTest(t) && !landed.has(t)))]
+  if (named.length > 0) {
+    const atBase = entriesAt(c.wt, baseOf(c.wt, c.target), named)
+    for (const n of named) record.set(n, atBase.get(n) ?? null)
+  }
+  const paths = [...record.keys()].sort()
+  const now = entriesAt(c.wt, 'HEAD', paths)
+  const off = paths.filter((p) => !sameEntry(now.get(p) ?? null, record.get(p) ?? null))
+  // With every recorded file in order: a commit made on the crew branch itself that calls itself a test-writer's left files
+  // nobody recorded. They are named, never recorded by guessing.
+  if (off.length === 0) {
+    const stray = strayTesterFiles(c, start, engineRecord(c.dir, c.slug).rows, record)
+    if (stray !== undefined) return none(stray)
+  }
+  const touched = [...((rec.rows[0] as RoleRow).oldTouched ?? []), ...(off.length > 0 ? [{ commit: gitOrFail(c.wt, ['rev-parse', 'HEAD']), role: 'unknown', files: off }] : [])]
+  const sorted = (m: Map<string, Entry>): [string, Entry][] => [...m].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  return { touched, tests: paths, mislabelled: [], engine: true, record: sorted(record), landed: sorted(landed) }
+}
+// What reached the crew branch outside the engine since the record began, as a reason the record cannot be used; undefined when
+// nothing did. The crew branch's own line (its first-parent line) is read once. A merge commit on it must bring in only commits
+// the engine was asked to merge (a tip on record, put there before the merge) or the target's own history: a merge made by hand
+// brings in commits no rule ever looked at. A commit made on the line itself gets no rights from its label, and the file
+// check reports any recorded file it changed (strayTesterFiles reads the rest).
+function outsideEngine(c: GuardCtx, start: string, rows: RoleRow[]): string | undefined {
+  const cannot = (why: string): string => `the crew branch of ${c.slug} could not be read back to where the engine's record began (${why}), so whether anything reached it outside the engine cannot be told`
+  const log = run(c.wt, ['log', '--first-parent', '--merges', '--format=%H%x1f%P%x1e', 'HEAD', '--not', start])
+  if (log.status !== 0) return cannot(log.err.trim().split('\n')[0] ?? '')
+  const merges: { id: string; extra: string[] }[] = []
+  for (const rec of log.out.split('\x1e').map((x) => x.replace(/^\n/, '')).filter((x) => x !== '')) {
+    const x = rec.split('\x1f')
+    const parents = x.length === 2 ? String(x[1]).trim().split(/\s+/).filter((p) => p !== '') : []
+    if (!/^[0-9a-f]{40,64}$/.test(String(x[0])) || parents.length < 2) return cannot('a merge commit that does not read as one')
+    merges.push({ id: String(x[0]), extra: parents.slice(1) })
+  }
+  const suspects = [...new Set(merges.flatMap((m) => m.extra))]
+  if (suspects.length === 0) return undefined
+  let unknown: Set<string>
+  try {
+    unknown = notVouchedFor(c, start, rows, suspects)
+  } catch (e) {
+    return cannot(e instanceof Error ? e.message : String(e))
+  }
+  const byHand = merges.filter((m) => m.extra.some((p) => unknown.has(p)))
+  if (byHand.length > 0) {
+    return `the crew branch of ${c.slug} holds a merge the engine did not make (${byHand.map((m) => `${m.id}, which brings in ${m.extra.filter((p) => unknown.has(p)).join(' and ')}`).join('; ')}): commits reached the crew branch outside the engine, so what its test-writers landed cannot be told. This needs the program manager: take that merge back off the crew branch and merge its branch with factory integrate, which checks it`
+  }
+  return undefined
+}
+// Which of `suspects` the engine cannot vouch for. It vouches for where the record began, for the target's history, and for
+// what each branch on record brought in: the commits of its tip that the crew head it was merged onto (the row's `at`) did
+// not hold. A row never vouches for what the crew branch already held when it was written, and a row that does not say
+// which head that was vouches for nothing (`from` is where the record began, in every row). Throws its reason when git fails.
+function notVouchedFor(c: GuardCtx, start: string, rows: RoleRow[], suspects: string[]): Set<string> {
+  const exists = (rev: string): boolean => rev !== '' && run(c.wt, ['rev-parse', '--verify', '-q', '--end-of-options', `${rev}^{commit}`]).status === 0
+  const list = (args: string[]): string[] => {
+    const r = run(c.wt, ['rev-list', ...args])
+    if (r.status !== 0) throw new Error(r.err.trim().split('\n')[0] ?? 'git rev-list failed')
+    return r.out.split('\n').filter((x) => x !== '')
+  }
+  const base = [...new Set([start, notTarget(c.wt, c.target), `refs/remotes/origin/${c.target}`])].filter(exists)
+  let left = new Set(list([...suspects, '--not', ...base]))
+  for (const r of rows) {
+    if (left.size === 0) break
+    if (r.at === undefined || !exists(r.tip) || !exists(r.at)) continue
+    for (const id of list([r.tip, '--not', r.at, ...base])) left.delete(id)
+  }
+  return new Set(suspects.filter((x) => left.has(x)))
+}
+// Files that a commit made on the crew branch itself left at the head with nobody's record, when that commit calls itself a
+// test-writer's: a test-writer that committed in the crew worktree instead of on its own branch, or a branch put there by a
+// fast-forward. The engine never fast-forwards the crew branch, so a test-writer's commit only ever comes in through a merge
+// of its branch, which records its files; these were never recorded, so nothing would protect them and no proof would run
+// them. The label is the commit's own word and is read only to refuse. Returns the reason, or undefined when there is none.
+function strayTesterFiles(c: GuardCtx, start: string, rows: RoleRow[], record: Map<string, Entry>): string | undefined {
+  const cannot = (why: string): string => `the crew branch of ${c.slug} could not be read back to where the engine's record began (${why}), so whether a test-writer committed on it cannot be told`
+  const log = run(c.wt, ['log', '--first-parent', '--no-merges', '--format=%H%x1f%(trailers:key=Ankur-Role,valueonly,separator=%x2C)%x2C%(trailers:key=Truss-Role,valueonly,separator=%x2C)%x1e', 'HEAD', '--not', start]) // ankur-allow-truss
+  if (log.status !== 0) return cannot(log.err.trim().split('\n')[0] ?? '')
+  const mine: string[] = []
+  for (const rec of log.out.split('\x1e').map((x) => x.replace(/^\n/, '')).filter((x) => x !== '')) {
+    const x = rec.split('\x1f')
+    if (x.length !== 2 || !/^[0-9a-f]{40,64}$/.test(String(x[0]))) return cannot('a commit that does not read as one')
+    if (String(x[1]).split(',').some((v) => TESTER_LABELS.includes(v.trim().toLowerCase()))) mine.push(String(x[0]))
+  }
+  if (mine.length === 0) return undefined
+  let unknown: Set<string>
+  try {
+    unknown = notVouchedFor(c, start, rows, mine)
+  } catch (e) {
+    return cannot(e instanceof Error ? e.message : String(e))
+  }
+  const found: { id: string; files: string[] }[] = []
+  for (const id of mine.filter((m) => unknown.has(m))) {
+    const d = run(c.wt, ['-c', 'core.quotepath=off', 'diff-tree', '--no-commit-id', '--name-only', '-r', '--no-renames', '--diff-filter=AM', '-z', id])
+    if (d.status !== 0) return cannot(d.err.trim().split('\n')[0] ?? '')
+    const paths = d.out.split('\0').filter((p) => p !== '' && !record.has(p))
+    const now = entriesAt(c.wt, 'HEAD', paths)
+    const files = paths.filter((p) => (now.get(p) ?? null) !== null).sort()
+    if (files.length > 0) found.push({ id, files })
+  }
+  if (found.length === 0) return undefined
+  return `the crew branch of ${c.slug} itself holds commits that call themselves a test-writer's, and their files are on nobody's record (${found.map((x) => `${x.id}: ${x.files.join(', ')}`).join('; ')}). The engine records a test-writer's files only when it merges that test-writer's branch, so nothing protects these and no proof runs them. This needs the program manager: take those commits off the crew branch onto a branch of their own and merge it with factory integrate --role tester`
+}
+// The files the red proof lays on the crew's base (check.ts cmdRedProof), each with its mode and blob (null: removed). For a crew
+// whose record holds files a merge landed: exactly those entries, from the record, never from the head. For a crew with none (no
+// test-writer: a builder writes the tests): every file of the crew's diff that is a test by name or that the acceptance command
+// names, as the head has it. `touched` is the guard's: a proof is only run on a head whose recorded files are in order.
+// `fingerprint` is a hash of the acceptance command and of every entry laid down, modes included.
+export function proofTests(c: GuardCtx, command: string): { base: string; head: string; files: { path: string; mode: string | null; blob: string | null }[]; touched: Obj[]; fingerprint: string } {
+  const base = baseOf(c.wt, c.target)
+  const head = gitOrFail(c.wt, ['rev-parse', 'HEAD'])
+  const g = guardedOf(c)
+  if (g.unverifiable !== undefined) throw refuse({ ok: false, proved: false, why: g.unverifiable })
+  let files: { path: string; mode: string | null; blob: string | null }[]
+  if (g.landed !== undefined && g.landed.length > 0) files = g.landed.map(([p, e]) => ({ path: p, mode: e === null ? null : e.mode, blob: e === null ? null : e.blob }))
+  else {
+    const isTest = testFileRule(c.repo)
+    const named = new Set(command.split(/[\s"'`;&|<>()=]+/).map((t) => t.replace(/^\.\//, '')).filter((t) => t !== '' && !isAbsolutePath(t) && !t.startsWith('-') && !t.split('/').includes('..')))
+    const paths = gitOrFail(c.wt, ['diff', '--name-only', '--no-renames', '-z', base, head]).split('\0').filter((p) => p !== '' && (isTest(p) || named.has(p))).sort()
+    const now = entriesAt(c.wt, head, paths)
+    files = paths.map((p) => ({ path: p, mode: now.get(p)?.mode ?? null, blob: now.get(p)?.blob ?? null }))
+  }
+  const fingerprint = createHash('sha256').update(JSON.stringify([command, ...files.map((x) => [x.path, x.mode ?? '', x.blob ?? ''])])).digest('hex')
+  return { base, head, files, touched: g.engine === true ? g.touched : [], fingerprint }
+}
+// The record `factory red-proof` writes, and whether it still holds: `waived` when the program manager accepted the crew's tests
+// as they are (red-proof --accept), `current` when the proof passed; either holds only for the acceptance command and the test
+// files the crew has now (the record's fingerprint), so a changed test or command makes it `due` again, as does a record that
+// cannot be read or checked. finish reads the same state, from disk, for every crew the engine has a record of.
+export const RED_PROOF_FILE = (dir: string, slug: string): string => `${CREW_STATE(dir, slug)}/red-proof.json`
+export function redProofState(c: GuardCtx): 'current' | 'due' | 'waived' {
+  const rec = readQuiet(RED_PROOF_FILE(c.dir, c.slug))
+  if (!isObj(rec)) return 'due'
+  if ((rec.waived !== true && rec.proved !== true) || typeof rec.fingerprint !== 'string' || typeof rec.command !== 'string') return 'due'
+  try {
+    const command = acceptanceTextOf(c)
+    if (command === undefined || rec.acceptanceTest !== command) return 'due'
+    if (proofTests(c, rec.command).fingerprint !== rec.fingerprint) return 'due'
+  } catch {
+    return 'due'
+  }
+  return rec.waived === true ? 'waived' : 'current'
+}
+// The trailer rule over <base>..<end>.
+function byTrailers(c: GuardCtx, end: string, also?: string): Guard {
+  const isTest = testFileRule(c.repo)
+  const out = gitOrFail(c.wt, ['-c', 'core.quotepath=off', 'log', '--cc', '--name-status', '-M', '--format=%x00%H %(trailers:key=Ankur-Role,valueonly,separator=%x2C)%(trailers:key=Truss-Role,valueonly,separator=%x2C)', `${baseOf(c.wt, c.target)}..${end}`]) // ankur-allow-truss
   // a merge commit's --cc name list holds every file that differs from all parents, a clean auto-merge included; the resolver
   // wrote a line of it only when the combined diff of that file has a hunk
-  const merges = new Set(gitOrFail(c.wt, ['log', '--merges', '--format=%H', `${baseOf(c.wt, c.target)}..HEAD`]).split('\n').map((l) => l.trim()).filter(Boolean))
+  const merges = new Set(gitOrFail(c.wt, ['log', '--merges', '--format=%H', `${baseOf(c.wt, c.target)}..${end}`]).split('\n').map((l) => l.trim()).filter(Boolean))
   const hunked = (sha: string, file: string): boolean => gitOrFail(c.wt, ['-c', 'core.quotepath=off', 'show', '--cc', '--format=', sha, '--', file]) !== ''
   // Oldest first; each entry is a status letter (R keeps its score) with the old path and, for a rename, the new one.
   const commits = out.split('\0').filter((b) => b.trim() !== '').map((b) => {
@@ -442,9 +1035,9 @@ export function guardedOf(c: { dir: string; slug: string; wt: string; target: st
   const fromGoal = existsSync(goalFile) ? acceptanceCommand(readFileSync(goalFile, 'utf8')) : undefined
   const accepted = typeof fromGoal === 'string' ? fromGoal : crew?.acceptanceTest
   const named = typeof accepted === 'string'
-    ? accepted.split(/[\s"'`;&|<>()=]+/).map((t: string) => t.replace(/^\.\//, '')).filter((t: string) => t !== '' && !isAbsolutePath(t) && !t.startsWith('-') && !t.split('/').includes('..') && (existsSync(`${c.wt}/${t}`) ? statSync(`${c.wt}/${t}`).isFile() : run(c.wt, ['cat-file', '-e', `${base}:${t}`]).status === 0))
+    ? accepted.split(/[\s"'`;&|<>()=]+/).map((t: string) => t.replace(/^\.\//, '')).filter((t: string) => t !== '' && !isAbsolutePath(t) && !t.startsWith('-') && !t.split('/').includes('..') && (existsSync(`${c.wt}/${t}`) ? statSync(`${c.wt}/${t}`).isFile() : run(c.wt, ['cat-file', '-e', `${base}:${t}`]).status === 0 || (also !== undefined && run(c.wt, ['cat-file', '-e', `${also}:${t}`]).status === 0)))
     : []
-  const guarded = new Set<string>(named.filter(isTestPath))
+  const guarded = new Set<string>(named.filter(isTest))
   const touched: Obj[] = []
   const mislabelled: Obj[] = [] // test-writer commits' non-test files, oldest first
   for (const x of commits) {
@@ -457,7 +1050,7 @@ export function guardedOf(c: { dir: string; slug: string; wt: string; target: st
       if (writer) {
         if (renamed) guarded.delete(e.from)
         // the label guards only what is a test file by name: a product file under it is a mislabel, reported and left unguarded
-        if (!e.st.startsWith('D')) { if (isTestPath(e.to)) guarded.add(e.to); else wrong.push(e.to) }
+        if (!e.st.startsWith('D')) { if (isTest(e.to)) guarded.add(e.to); else wrong.push(e.to) }
         continue
       }
       if (!guarded.has(e.from)) continue

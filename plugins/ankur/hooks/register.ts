@@ -3,9 +3,13 @@ import type { AgentInfo, ClassicResult, EngineInterface, On, Register, Timer, To
 import { withAcceptanceTest } from '../bin/factory/goal-file.ts'
 import { parseLabel } from '../bin/label.ts'
 import { NEW, OLD, roleOf, RUN_MARKERS, runDirName } from '../bin/names-pure.ts'
+import { runFinished } from '../bin/run-end.ts'
+import { shellWord } from '../bin/shell-word.ts'
 import { embeddedStageArgs } from '../bin/stage-script.ts'
 import { DIRECT_ROLES } from '../bin/roles-list.ts'
+import { GATES_STAMP_MS, endedMarker, gatesMarker, gatesMarkerPath } from './gates-live.ts'
 import { amendPlan, goalLine, goalOf, RUN_GOAL } from './intake.ts'
+import { CLOSING_MS, type NoteInput, type RunPhase, readFor, recoveryNote } from './run-note.ts'
 import { homeSessionDir, isAbsolutePath, pickMatchesCwd, pickOf, resolveSessionRepo, safeName, type SessionRepo } from './session-dir.ts'
 
 
@@ -1719,6 +1723,12 @@ type State = {
   mainAgents: Map<string, string>
   // the session folder last found to be a run (RUN_MARKERS): once one is there it stays, so it is looked for until then
   runDir?: string
+  // when the gates marker was last written, on the engine clock; a /clear starts it over, since the session id changes
+  gatesAt?: number
+  // the session whose end was seen: no timer tick writes a live marker for it again, only a start of it or a call in it
+  gatesEnded?: string
+  // this plugin's version, read once from its manifest
+  pluginVersion?: string
 }
 
 // Whether this session's ankur folder is a run yet: any of RUN_MARKERS in it. Main-work lines are logged only then, so a session
@@ -2029,6 +2039,193 @@ function pluginDirOf(): string | undefined {
   } catch {
     return undefined
   }
+}
+
+// This plugin's version, from its manifest; '' while it cannot be read (and then it is read again next time).
+async function pluginVersionOf($: $, state: State, plugin: string | undefined): Promise<string> {
+  if (state.pluginVersion !== undefined) return state.pluginVersion
+  if (plugin === undefined) return ''
+  try {
+    const raw = String(await $.fs.read(`${plugin}/.claude-plugin/plugin.json`))
+    const manifest: unknown = JSON.parse(raw.startsWith('\uFEFF') ? raw.slice(1) : raw)
+    const version = isRecord(manifest) && typeof manifest.version === 'string' ? manifest.version : ''
+    if (version !== '') state.pluginVersion = version
+    return version
+  } catch {
+    return ''
+  }
+}
+
+// Every registration registerGates makes, by name (gates-live.ts gateNames): what the gates marker lists. Claude Code reads each
+// `on("<event>", hook)` call from the source and refuses a module that wraps `on`, so the names cannot be collected as the calls
+// are made; they are written out here, and a test holds the list against the calls registerGates really makes.
+export const REGISTERED_GATES: readonly string[] = [
+  'agent.spawn', 'classic.SessionStart', 'classic.StopFailure', 'classic.SubagentStop', 'classic.WorktreeCreate', 'command.run', 'session.end',
+  'session.measure', 'session.start', 'tool.call', 'tool.call:Agent', 'tool.call:AskUserQuestion', 'tool.call:Bash', 'tool.call:Edit',
+  'tool.call:MultiEdit', 'tool.call:NotebookEdit', 'tool.call:SendMessage', 'tool.call:Skill', 'tool.call:WebFetch', 'tool.call:WebSearch',
+  'tool.call:Workflow', 'tool.call:Write', 'turn.step',
+]
+
+// Writes the gates marker of this session (gates-live.ts): the proof, written from inside a handler, that this module is loaded
+// here with its gates registered. The factory CLI reads it before it starts a crew and refuses when it is missing, stale or of
+// another plugin version. Written at the session's start and, at most once per GATES_STAMP_MS, as calls pass through; `force`
+// writes whatever the last write's age. A write that fails is retried by the next call. The caller fails open.
+async function stampGates($: $, state: State, source: string, force: boolean, sessionId?: string): Promise<void> {
+  const now = await $.clock.now()
+  if (!force && state.gatesAt !== undefined && now - state.gatesAt < GATES_STAMP_MS) return
+  const before = state.gatesAt
+  state.gatesAt = now
+  try {
+    const home = await homeDir($)
+    const sid = sessionId ?? (await $.session.id())
+    if (home === undefined || home === '' || typeof sid !== 'string' || sid === '') {
+      state.gatesAt = before
+      return
+    }
+    // a timer tick that lands after the session's end writes nothing; a start of the session, or a call passing through
+    // these handlers, is the session running again
+    if (state.gatesEnded === sid && source === 'heartbeat') {
+      state.gatesAt = before
+      return
+    }
+    state.gatesEnded = undefined
+    const plugin = pluginDirOf()
+    const marker = gatesMarker({ session: sid, version: await pluginVersionOf($, state, plugin), plugin: plugin ?? '', gates: REGISTERED_GATES, now, source })
+    await $.fs.write(gatesMarkerPath(slashed(home), sid), JSON.stringify(marker) + '\n')
+  } catch (err) {
+    state.gatesAt = before
+    throw err
+  }
+}
+
+// Refreshes the gates marker without waiting on it, as noteActivity records activity: a tool call never pays for it.
+function stampGatesSoon($: $, state: State) {
+  try {
+    void stampGates($, state, 'tool.call', false).catch(() => undefined)
+  } catch {
+    // an engine that throws writes no marker
+  }
+}
+
+// Marks this session's gates marker as ended, so a marker a process left behind never counts for a later process of the same
+// session: a resumed session's hooks write a live one again at its start, and one whose hooks do not load leaves this in place.
+// The hook API removes no file, so the marker is overwritten. The caller fails open.
+async function endGates($: $, state: State): Promise<void> {
+  state.gatesAt = undefined
+  const home = await homeDir($)
+  const sid = await $.session.id()
+  if (home === undefined || home === '' || typeof sid !== 'string' || sid === '') return
+  state.gatesEnded = sid
+  const file = gatesMarkerPath(slashed(home), sid)
+  if (!(await $.fs.exists(file))) return
+  await $.fs.write(file, JSON.stringify(endedMarker({ session: sid, now: await $.clock.now() })) + '\n')
+}
+
+// Whether a shell command runs the factory CLI. The marker is refreshed, and waited for, before such a command runs, so the
+// command reads a marker written moments ago by hooks that are live now.
+export function namesFactory(command: unknown): boolean {
+  return typeof command === 'string' && /bin[\\/]+factory\.ts/.test(command)
+}
+
+// longest the run-status command may take when the recovery note asks it, and longest the note as a whole may hold up a session start
+export const RUN_STATUS_MS = 8000
+export const RECOVERY_WAIT_MS = 12_000
+// the SessionStart sources that follow a compaction, or may: after one, Claude Code keeps only the start of an invoked skill
+const RECOVERY_SOURCES = new Set(['compact', 'resume'])
+
+// The factory CLI's file under a plugin dir. The name is put together from parts on purpose: the test selector (bin/testmap.ts)
+// reads a module that names the CLI's file as one that runs every command it names, which would select every hooks test for
+// a change to any CLI module. The one caller here is the recovery note, and tests/run-recovery.check.ts runs it for real.
+const factoryCli = (plugin: string): string => [plugin, 'bin', ['factory', 'ts'].join('.')].join('/')
+
+// The run-status command line for a run dir, as the recovery note prints it. Each path is one shell word by the CLI's own
+// rule (shellWord): a path with anything a shell reads is single-quoted, so a folder name can put no command in the line.
+export function runStatusCommand(plugin: string, dir: string, repo: string | undefined): string {
+  return `node ${shellWord(factoryCli(plugin))} run-status --dir ${shellWord(dir)}${repo === undefined ? '' : ` --repo ${shellWord(repo)}`}`
+}
+
+// The run dirs this session drives, its own first: its own folder when that is a run, then each run of another session it took
+// over, which the factory CLI records as <run dir>/sessions/<session id>.json (bin/cost.ts recordSession). At most four.
+async function drivenRunDirs($: $, own: string, sessionId: string): Promise<string[]> {
+  const isRun = async (dir: string): Promise<boolean> => {
+    for (const file of RUN_MARKERS) if (await $.fs.exists(`${dir}/${file}`)) return true
+    return false
+  }
+  const out: string[] = []
+  if (await isRun(own)) out.push(own)
+  if (!/^[A-Za-z0-9._-]+$/.test(sessionId)) return out
+  const root = own.slice(0, own.lastIndexOf('/'))
+  try {
+    for (const entry of await $.fs.list(root)) {
+      const dir = `${root}/${entry.name}`
+      if (entry.kind !== 'dir' || entry.name === 'shared' || dir === own || out.length >= 4) continue
+      if (await $.fs.exists(`${dir}/sessions/${sessionId}.json`)) out.push(dir)
+    }
+  } catch {
+    // no listing: the session's own folder is all that is known
+  }
+  return out
+}
+
+// What the factory CLI says of one run dir (`run-status`, which reads the plan, the crews, the event log and the inbox with the
+// CLI's own readers), or undefined when it did not answer with a status.
+async function runStatusOf($: $, plugin: string, dir: string, repo: string | undefined): Promise<NoteInput | undefined> {
+  const argv = ['node', factoryCli(plugin), 'run-status', '--dir', dir, ...(repo === undefined ? [] : ['--repo', repo])]
+  const ran = await $.process.run(argv, { cwd: repo ?? plugin, timeoutMs: RUN_STATUS_MS })
+  if (ran.exitCode !== 0) return undefined
+  const line = ran.stdout.split('\n').map(l => l.trim()).filter(l => l !== '').pop()
+  if (line === undefined) return undefined
+  const got: unknown = JSON.parse(line)
+  if (!isRecord(got) || typeof got.phase !== 'string' || !Array.isArray(got.crews)) return undefined
+  // only the fields the note is built from are taken, and the paths in it are this hook's own: the run skill's files in this
+  // plugin and the command quoted by shellWord. The note's crew lines come from checked fields alone (run-note.ts crewNoteLine).
+  const phase = got.phase as RunPhase
+  const unattended = got.unattended === true
+  return {
+    phase, unattended,
+    inbox: isRecord(got.inbox) ? (got.inbox as NoteInput['inbox']) : undefined,
+    counts: isRecord(got.counts) ? (got.counts as NoteInput['counts']) : undefined,
+    crews: got.crews as NoteInput['crews'],
+    next: typeof got.next === 'string' ? got.next : undefined,
+    read: readFor(plugin, phase, unattended, got.crews),
+    command: runStatusCommand(plugin, dir, repo),
+  }
+}
+
+// The little the hook can tell of a run dir by itself, for when the CLI did not answer: the phase from the plan, no crew lines.
+async function runStatusFallback($: $, plugin: string, dir: string, repo: string | undefined): Promise<NoteInput> {
+  let phase: RunPhase = 'planning'
+  const planFile = planPath(dir)
+  if (await $.fs.exists(planFile)) {
+    const plan: unknown = JSON.parse(String(await $.fs.read(planFile)))
+    if (!isRecord(plan) || typeof plan.approvedAt !== 'string' || plan.approvedAt === '') phase = 'approval'
+    else if (!runFinished(plan)) phase = 'crews'
+    else phase = (await $.clock.now()) - (await $.fs.stat(planFile)).mtimeMs <= CLOSING_MS ? 'closing' : 'done'
+  }
+  const unattended = await $.fs.exists(`${dir}/unattended.json`)
+  return {
+    phase, unattended, read: readFor(plugin, phase, unattended), command: runStatusCommand(plugin, dir, repo),
+    next: 'the state summary could not be computed here: run the command below and act on what it prints.',
+  }
+}
+
+// The recovery note for a main session that was compacted or resumed while it drives a run (run-note.ts); undefined when it
+// drives none. The state it carries comes from `factory run-status`, never from memory. Throws or overruns only into the
+// caller's fail-open.
+async function recoveryNoteOf($: $, state: State, source: string, sessionId: string | undefined): Promise<string | undefined> {
+  const plugin = pluginDirOf()
+  const sid = sessionId ?? (await $.session.id())
+  const own = await rootOf($, state, sid)
+  if (plugin === undefined || own === undefined || typeof sid !== 'string' || sid === '') return undefined
+  const dirs = await drivenRunDirs($, own, sid)
+  if (dirs.length === 0) return undefined
+  const repo = (await safely($, 'recovery note repo', () => sessionRepo($, sid)))?.repo
+  for (const dir of dirs) {
+    const status = (await safely($, 'run status', () => runStatusOf($, plugin, dir, repo))) ?? (await safely($, 'run status fallback', () => runStatusFallback($, plugin, dir, repo)))
+    const note = status === undefined ? undefined : recoveryNote(status, source)
+    if (note !== undefined) return note
+  }
+  return undefined
 }
 
 // The plan as planOf reads it, or undefined when the read hasn't settled within `ms` on the engine clock, so a hung
@@ -2573,6 +2770,8 @@ async function stallCheck($: $, state: State) {
 // session.start in the same module replaces each, so there is never more than one of either.
 type Wakes = {
   heartbeat?: Timer
+  // the gates marker's own timer
+  gates?: Timer
   // the spend refresh timer, on the heartbeat's period but its own, so a slow refresh never holds up a stall check
   cost?: Timer
   // a stall check is under way; the next period skips rather than overlap it
@@ -2629,6 +2828,12 @@ function startHeartbeat($: $, state: State, wakes: Wakes) {
     void safely($, 'stall check', () => stallCheck($, state)).finally(() => {
       wakes.checking = false
     })
+  })
+  // the gates marker is rewritten on its own short period for as long as this module runs in a live process, so the factory CLI
+  // can call a marker stale soon after the process that wrote it is gone
+  wakes.gates?.cancel()
+  wakes.gates = $.clock.every(GATES_STAMP_MS, () => {
+    void safely($, 'gates marker', () => stampGates($, state, 'heartbeat', true))
   })
   wakes.cost?.cancel()
   wakes.cost = $.clock.every(HEARTBEAT_MS, () => {
@@ -2778,6 +2983,12 @@ export function registerGates(on: On): void {
   // results already logged as refusals: a deny that passes up through several of ankur's hooks is counted once
   const refusalsLogged = new WeakSet<object>()
 
+  // a session that ends, for any reason, leaves no live gates marker behind
+  on('session.end', async ($, e, next) => {
+    await safely($, 'gates marker end', () => within($, EVENT_WAIT_MS, () => endGates($, state)))
+    return next(e)
+  }).catch(failOpen)
+
   on('session.end', { reason: 'clear' }, async ($, e, next) => {
     state.known.clear()
     state.mainAgents.clear()
@@ -2801,6 +3012,7 @@ export function registerGates(on: On): void {
     state.stopped.clear()
     state.root = undefined
     state.rootSession = undefined
+    state.gatesAt = undefined
     clearRepoCaches()
     return next(e)
   })
@@ -3078,6 +3290,8 @@ export function registerGates(on: On): void {
       // main session or member alike: a claude session or an Agent SDK script the agent starts writes a line the approval proof counts as the client's
       const input = e as unknown as { command?: unknown; args?: unknown }
       const command = typeof input.command === 'string' ? input.command : isRecord(input.args) ? input.args.command : undefined
+      // a factory command is about to run: the gates marker it reads is refreshed first, and waited for, bounded like an event append
+      if (namesFactory(command)) await safely($, 'gates marker', () => within($, EVENT_WAIT_MS, () => stampGates($, state, 'tool.call', false)))
       // An agent never writes a transcript or the shared inbox by hand: no scope, there is no legitimate use.
       if (writesTranscriptByHand(command)) return refuse($, state, refusalsLogged, e, { deny: TRANSCRIPT_WRITE_REFUSAL })
       // Nor deletes or moves the shared inbox: with no inbox the guard below sees no open item.
@@ -3132,6 +3346,10 @@ export function registerGates(on: On): void {
       await noteRefusal($, state, refusalsLogged, e, result)
       return result
     }
+    // any call keeps the gates marker fresh; a factory command in a shell tool the Bash hook does not see waits for it, as there
+    const shellCommand = (e as unknown as { command?: unknown }).command
+    if (e.tool !== 'Bash' && namesFactory(shellCommand)) await safely($, 'gates marker', () => within($, EVENT_WAIT_MS, () => stampGates($, state, 'tool.call', false)))
+    else stampGatesSoon($, state)
     if (e.agentId === undefined) {
       noteMainActivity($, state)
       return answered(await next(e))
@@ -3433,9 +3651,17 @@ export function registerGates(on: On): void {
         if (await inRun($, state)) await logEvent($, state, { event: MAIN_WORK_EVENT, crew: MAIN, step: 'reset' })
       })
     }
+    // this session's gates marker, whatever the source: the proof the factory CLI reads that these hooks are live here
+    await safely($, 'gates marker', () => within($, EVENT_WAIT_MS, () => stampGates($, state, `SessionStart:${typeof source === 'string' ? source : ''}`, true, sid)))
     const notes = dir === undefined ? [SHELL_RULES_NOTE] : [SHELL_RULES_NOTE, `${DIR_NOTE} ${dir}`]
     const workspace = await safely($, 'workspace note', () => workspaceNoteOf($, sid))
     if (workspace !== undefined) notes.push(workspace)
+    // a compacted or resumed session that drives a run: Claude Code kept only the start of the run skill, so the note names
+    // what to read again and carries the run's state as code read it from disk. Nothing when no run is in progress.
+    if (typeof source === 'string' && RECOVERY_SOURCES.has(source)) {
+      const recovery = await safely($, 'run recovery note', () => within($, RECOVERY_WAIT_MS, () => recoveryNoteOf($, state, source, sid)))
+      if (recovery !== undefined) notes.push(recovery)
+    }
     return { ...result, additionalContext: [...(result.additionalContext ?? []), ...notes] }
   }).catch(failOpen)
 
@@ -3446,6 +3672,8 @@ export function registerGates(on: On): void {
     )
     await safely($, 'stall timer', async () => startHeartbeat($, state, wakes))
     await queueLimit($, wakes, 'limit reset re-arm', () => rearmReset($, state, wakes))
+    // a module loaded or reloaded mid-session sees no SessionStart: its gates marker is written here
+    await safely($, 'gates marker', () => within($, EVENT_WAIT_MS, () => stampGates($, state, 'session.start', true)))
     return started
   })
 

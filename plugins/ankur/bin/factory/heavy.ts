@@ -11,11 +11,14 @@ import { groupAlive, killGroup, releaseHeavySlot } from '../../resources/index.t
 import { acquireSlot, explicitWaitMs, GROUPS, limitNote, pidAlive, recordHeavyTime, runMsOf, slotsAt, slotWaitMs } from './slot.ts'
 import { dirOf, FACTORY, parseFlags, run } from './cli.ts'
 import { appendEvent } from './log.ts'
+import { ownerSession, sessionWatch } from './session-state.ts'
+import type { SessionState } from './session-state.ts'
+import { capEnv } from './workers.ts'
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
 // The seams of the heavy commands: the platform and the spawn layer, so a test runs the win32 branch with fixture values.
-export type HeavySys = { platform?: NodeJS.Platform; spawn?: typeof spawn }
+export type HeavySys = { platform?: NodeJS.Platform; spawn?: typeof spawn; watchMs?: number; sessionState?: (sid: string) => SessionState }
 // How long a timed-out command gets between SIGTERM and SIGKILL.
 const KILL_GRACE_MS = 2000
 // The most a caller waits past its attach budget for a slot job to take its slot (job dir file `held`).
@@ -86,7 +89,7 @@ export async function heavyMain(argv: string[], sys: HeavySys = {}): Promise<{ b
     const waitLimit = explicit ?? slotWaitMs(dir)
     // budgetMs: how long the job may hold on in all, the slot wait plus the run limit (runMsOf, which follows ANKUR_HEAVY_RUN_MS and
     // a timed-out run on record), so a waiter never stops while the job still holds the slot.
-    const job = { cmd: argv2, cwd, slug, label, slots, slot: !isCheck, waitLimit, budgetMs: waitLimit + runMsOf(dir), ...(explicit !== undefined ? { env: { ANKUR_HEAVY_WAIT_MS: String(explicit) } } : {}) }
+    const job = { session: ownerSession(dir), cmd: argv2, cwd, slug, label, slots, slot: !isCheck, waitLimit, budgetMs: waitLimit + runMsOf(dir), ...(explicit !== undefined ? { env: { ANKUR_HEAVY_WAIT_MS: String(explicit) } } : {}) }
     const attach = attachMsOf()
     for (let restarts = 0; ; ) {
       startJob(dir, key, job, spawnFn)
@@ -118,7 +121,7 @@ export async function heavyMain(argv: string[], sys: HeavySys = {}): Promise<{ b
       const exit = Number.isInteger(res.exit) ? (res.exit as number) : 1
       const stdout = readText(`${jdir}/out.txt`) ?? ''
       // timedOut: the command ran past ANKUR_HEAVY_RUN_MS and the job stopped it
-      let meta: Obj = { label, waitedMs: res.waitedMs, exit, slots, ...(res.timedOut === true ? { timedOut: true, limitNote: res.limitNote } : {}) }
+      let meta: Obj = { label, waitedMs: res.waitedMs, exit, slots, ...(isObj(res.workerCap) ? { workerCap: res.workerCap } : {}), ...(res.timedOut === true ? { timedOut: true, limitNote: res.limitNote } : {}) }
       let parsed: unknown
       try {
         // a factory child run with --status-line prints its ankur-status line after the JSON result; parse the result alone
@@ -239,6 +242,7 @@ export async function heavyJobMain(argv: string[], sys: HeavySys = {}): Promise<
   }
   const slug = String(job.slug)
   const label = String(job.label)
+  const session = typeof job.session === 'string' ? job.session : ''
   let token: string | null = null
   // the run limit the job's budgetMs was fixed with at start (budgetMs = waitLimit + run limit); reading runMsOf again after the slot
   // wait would see a suite time the holder recorded meanwhile and stretch the run past budgetMs
@@ -269,10 +273,13 @@ export async function heavyJobMain(argv: string[], sys: HeavySys = {}): Promise<
     const t1 = Date.now()
     let pgid: number | undefined
     let timedOut = false
+    let orphaned = false
+    // memory is read now that the slot is held; a check runs its own tests later and reads it then
+    const capped = job.slot === true ? capEnv(String(job.cwd)) : undefined
     // a check takes the slot inside its own command, so its slot wait runs on this timer too: the limit adds the wait limit
     const runMs = fixedRunMs ?? runMsOf(dir)
     const exit = await new Promise<number>((resolve) => {
-      const env = { ...process.env, ANKUR_HEAVY_JOB: '1', ...(isObj(job.env) ? (job.env as Record<string, string>) : {}) }
+      const env = { ...process.env, ...capped?.env, ANKUR_HEAVY_JOB: '1', ...(isObj(job.env) ? (job.env as Record<string, string>) : {}) }
       const child = spawnFn(job.cmd[0], job.cmd.slice(1), { cwd: String(job.cwd), env, detached: true, stdio: ['ignore', outFd, errFd], windowsHide: true })
       const timers: NodeJS.Timeout[] = []
       child.on('error', () => resolve(127))
@@ -280,7 +287,7 @@ export async function heavyJobMain(argv: string[], sys: HeavySys = {}): Promise<
         const gid = child.pid
         pgid = gid
         mkdirSync(GROUPS(dir), { recursive: true })
-        writeFileSync(`${GROUPS(dir)}/${gid}.json`, JSON.stringify({ pgid: gid, heavyPid: process.pid, label, slug, since: Date.now() }))
+        writeFileSync(`${GROUPS(dir)}/${gid}.json`, JSON.stringify({ pgid: gid, heavyPid: process.pid, session, label, slug, since: Date.now() }))
         timers.push(
           setTimeout(() => {
             timedOut = true
@@ -290,13 +297,25 @@ export async function heavyJobMain(argv: string[], sys: HeavySys = {}): Promise<
           }, Math.min(job.slot === true ? runMs : runMs + Number(job.waitLimit), 2147483647)),
         )
       }
+      // the job is detached, so it outlives a session that is killed: when the session it works for is gone, it stops its command
+      const gone = sessionWatch(session, 4, sys.sessionState)
+      gone()
+      const watch = setInterval(() => {
+        if (orphaned || pgid === undefined || !gone()) return
+        orphaned = true
+        const gid = pgid
+        stop(gid, 'SIGTERM')
+        timers.push(setTimeout(() => stop(gid, 'SIGKILL'), KILL_GRACE_MS))
+      }, sys.watchMs ?? 30_000)
+      child.on('error', () => clearInterval(watch))
       child.on('exit', (code, signal) => {
+        clearInterval(watch)
         for (const t of timers) clearTimeout(t)
         // the command is gone; a member of its group that outlived it dies with the timeout too
         // a check holds the slot inside its own command (slot: false), so a waiting crew's `until` takeover can kill it by signal
         // before this timer fires: a signal death past the run limit is the limit stopping it
         if (!timedOut && job.slot !== true && signal !== null && Date.now() - t1 >= runMs) timedOut = true
-        if (timedOut && pgid !== undefined && groupAlive(pgid, platform)) stop(pgid, 'SIGKILL')
+        if ((timedOut || orphaned) && pgid !== undefined && groupAlive(pgid, platform)) stop(pgid, 'SIGKILL')
         resolve(code ?? (signal === null ? 1 : 128))
       })
     })
@@ -306,13 +325,17 @@ export async function heavyJobMain(argv: string[], sys: HeavySys = {}): Promise<
       releaseHeavySlot(dir, token, platform)
       token = null
       // a run the limit stopped is no suite time (slotWaitMs skips it), but it stretches the next default run limit (runMsOf)
-      recordHeavyTime(dir, { label, slug, ms: Date.now() - t1, ...(timedOut ? { timedOut: true } : {}) })
+      if (!orphaned) recordHeavyTime(dir, { label, slug, ms: Date.now() - t1, ...(timedOut ? { timedOut: true } : {}) })
     } else if (timedOut) {
       // a check job holds no wrapper token and the check never reached its own recordHeavyTime: the stopped run is recorded here
       recordHeavyTime(dir, { label, slug, ms: Date.now() - t1, timedOut: true })
     }
     if (pgid !== undefined && !groupAlive(pgid, platform)) rmSync(`${GROUPS(dir)}/${pgid}.json`, { force: true })
-    done({ ran: true, exit, waitedMs, ms: Date.now() - t1, ...(timedOut ? { timedOut: true, limitNote: limitNote(runMs) } : {}) })
+    if (orphaned) {
+      done({ ran: false, waitedMs, why: 'the session this ran for has ended, so its command was stopped; run it again if it is still needed' })
+      return { body: { ok: false }, code: 1 }
+    }
+    done({ ran: true, exit, waitedMs, ms: Date.now() - t1, ...(capped === undefined ? {} : { workerCap: capped.cap }), ...(timedOut ? { timedOut: true, limitNote: limitNote(runMs) } : {}) })
     return { body: { ok: exit === 0 }, code: 0 }
   } catch (e) {
     done({ ran: false, waitedMs: 0, why: `the heavy job failed: ${e instanceof Error ? e.message : String(e)}` })

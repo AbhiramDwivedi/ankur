@@ -2,7 +2,7 @@
 // a crew's head, and a failing one again on the merge base, so only a failure the crew caused fails the gate. Never imports
 // factory.ts, whose top-level await would make an import cycle.
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { CliError, flat, isObj, refuse, str, usage } from '../core.ts'
 import type { Flags, Obj } from '../core.ts'
@@ -10,6 +10,7 @@ import { LIST_CAP } from '../knowledge.ts'
 import { bashRun, cannotStart, envFailure, installMissingDeps } from './check.ts'
 import { crewWorktree, repoOf, run } from './cli.ts'
 import { SLUG } from './plan.ts'
+import { dropWorktree, rmTree } from './worktree-remove.ts'
 import { settingsFor } from './settings.ts'
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,63}$/
@@ -142,9 +143,8 @@ export function cmdStaticCheck(f: Flags): Obj {
         if (failing[i]) onBase.set(i, bashRun(checkout, c.run))
       })
     } finally {
-      spawnSync('git', ['worktree', 'remove', '--force', checkout], { cwd: at, encoding: 'utf8', windowsHide: true })
-      rmSync(tmp, { recursive: true, force: true })
-      spawnSync('git', ['worktree', 'prune'], { cwd: at, encoding: 'utf8', windowsHide: true })
+      dropWorktree(at, checkout)
+      rmTree(tmp)
     }
   }
 

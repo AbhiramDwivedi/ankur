@@ -18,6 +18,8 @@ import { resolveCrewRepo } from './crew-repo.ts'
 import { settingsFor } from './settings.ts'
 import { appendDecision, appendDecisionLine } from './log.ts'
 import { heavyMain } from './heavy.ts'
+import { capEnv } from './workers.ts'
+import { dropWorktree, rmTree } from './worktree-remove.ts'
 import { PM_REPLANS, replanRoom } from './runs.ts'
 
 // ==== decide ====
@@ -339,7 +341,8 @@ export function cmdGoalCheckJob(f: Flags): Obj {
   try {
     gitOrFail(repo, ['-c', 'core.quotepath=off', 'worktree', 'add', '-q', '--detach', wt, sha])
     // a goal-check started under node --test must not hand NODE_TEST_CONTEXT to a node --test the check runs (it would skip every file)
-    const { NODE_TEST_CONTEXT: _, ...env } = process.env
+    const { NODE_TEST_CONTEXT: _, ...plain } = process.env
+    const env = { ...plain, ...capEnv(wt, plain)?.env }
     const fd = openSync(out, 'w')
     let errMsg = ''
     try {
@@ -372,9 +375,8 @@ function goalCheckRecord(dir: string, goalId: string | undefined, sha: string, s
 
 // Removes a goal-check temp worktree (if still registered), prunes, and deletes its temp dir. Safe to run twice.
 function cleanGoalCheck(repo: string, wt: string): void {
-  run(repo, ['-c', 'core.quotepath=off', 'worktree', 'remove', '--force', wt])
-  run(repo, ['-c', 'core.quotepath=off', 'worktree', 'prune'])
-  rmSync(path.dirname(wt), { recursive: true, force: true })
+  dropWorktree(repo, wt)
+  rmTree(path.dirname(wt))
 }
 
 // Run by goalCheckMain once the heavy job has a result: when the job left its record, it died before cleaning up (the run limit
