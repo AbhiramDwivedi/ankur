@@ -1,4 +1,4 @@
-// The doctor command: the retro catalog probes and the role model check. Moved unchanged from bin/factory.ts (0.31.0 item
+// The doctor command: the retro catalog probes, the role model check and the gate state of the session. Moved unchanged from bin/factory.ts (0.31.0 item
 // 5). Never imports factory.ts, whose top-level await would make an import cycle.
 import { CliError, configOf, flat, isObj, refuse, str, usage } from '../core.ts'
 import type { Flags, Obj } from '../core.ts'
@@ -6,6 +6,7 @@ import type { Catalog } from '../../retro/catalog.ts'
 import { runProbe } from './check.ts'
 import { retro } from './retro-mods.ts'
 import { dirOf, PLUGIN, repoOf } from './cli.ts'
+import { gatesLive, gatesReport, overrideWarning } from './hooks-live.ts'
 import { loadPlan } from './plan-file.ts'
 import { rolesWithTypes } from './roles.ts'
 
@@ -63,7 +64,12 @@ export function cmdDoctor(f: Flags): Obj {
     // a pricing key is a model-id prefix; a role names its model by alias (opus, sonnet), so a key that holds the alias covers it
     for (const m of models) if (!keys.some((k) => m.startsWith(k) || k.includes(m))) warnings.push(`budget is set but pricing has no entry for the ${m} model (a key that is a prefix of its id); its spend can't be priced, so the budget holds`)
   }
-  const body = { ok: failed.length === 0 && broken.length === 0, probes, passed: probes.filter((p) => p.pass).map((p) => p.name), failed, broken, known, bundle: { allow, downloads, rulings }, ...(warnings.length > 0 ? { warnings } : {}) }
+  // the gates of the session that runs this: live, off, or not checked outside a Claude Code session. Off fails doctor, as it
+  // fails start, unless the client's override is set; then it is a warning.
+  const gates = gatesLive()
+  const gatesOff = gates.applies && !gates.live
+  if (gatesOff && gates.overridden) warnings.push(overrideWarning(gates))
+  const body = { ok: failed.length === 0 && broken.length === 0 && !(gatesOff && !gates.overridden), probes, passed: probes.filter((p) => p.pass).map((p) => p.name), failed, broken, known, bundle: { allow, downloads, rulings }, gates: gatesReport(gates), ...(warnings.length > 0 ? { warnings } : {}) }
   if (!body.ok) throw refuse(body)
   return body
 }

@@ -63,7 +63,7 @@ const PROOF = [
 // the kinds of a learned item; kind decides the default home of the item when it names no target
 const LEARNED_KINDS = ['feature', 'persona', 'product', 'decision']
 
-const REFUSAL ='A permission, classifier, hook or gate refusal is never retried by another route, renamed or encoded: stop BLOCKED and quote the refusal.'
+const REFUSAL ='A permission, classifier, hook or gate refusal is a decision, not an obstacle: it is never retried by another route, renamed or encoded; stop BLOCKED and quote it.'
 const REPO_RULES = "The target repository's own setup binds you: its CLAUDE.md, its .claude/rules and its documented conventions (commit messages, formatting, tests, linting, contributing docs) win over anything in this brief. This brief overrides them only for ankur's own Ankur-Crew and Ankur-Role commit trailers and for the files you own."
 const PKILL ='Never run `pkill -f` or `killall`; stop only a process you started, by its pid.'
 // the foreground rule every member prompt and the QC prompt carry, word for word
@@ -88,7 +88,7 @@ const KNOWLEDGE_DIR = dirArg(F.knowledgeDir, 'docs/knowledge')
 const BUDGETS = { agentsIndex: 60, persona: 120, personaStandards: 15, rule: 40, featureEntry: 6, doc: 150, ...Object.fromEntries(Object.entries(F.knowledgeBudgets !== null && typeof F.knowledgeBudgets === 'object' && !Array.isArray(F.knowledgeBudgets) ? F.knowledgeBudgets : {}).filter(([, v]) => Number.isInteger(v) && v >= 0)) }
 // 0.31.0 item 4: crews never edit the body of a shared doc, so two crews never conflict on one; `factory stitch` folds each crew's
 // fragment in when the run ends (bin/fragments.ts). A rule file's fragments sit outside the rules dir, which Claude Code loads whole.
-const fragmentLine = (slug) => `Shared docs take fragments, not edits: never edit the body of the feature map (${FEATURE_MAP}), the product decisions file (${PRODUCT_DECISIONS}), the architecture doc, or a knowledge doc or rule file that already exists. Write each section you add or change to your crew's fragment of that doc instead: \`<doc without .md>.d/${slug}.md\` (${FEATURE_MAP.replace(/\.md$/i, '.d')}/${slug}.md), and for a rule file \`${RULES_DIR}.d/<area>/${slug}.md\`. Read a shared doc together with its fragments dir, since an earlier crew of this run may have changed it there. A fragment holds whole sections: a heading the doc already has replaces that section with its subsections, a new heading is appended at the end, and a section whose body is only \`<!-- remove -->\` deletes it. A knowledge doc's frontmatter (\`verified\`, \`sources\`) you still edit in the doc itself; a merge conflict on frontmatter alone resolves itself. A rule file's frontmatter goes in its fragment's frontmatter, never in the rule file. A new knowledge doc or ADR you create is yours, so write it directly; a new rule starts as a fragment too. \`factory stitch\` folds every fragment into its doc when the run ends. Crew product calls are never yours to write, in the product decisions file or its fragment: the factory records them there when the run ends (\`factory product-calls\`).`
+const fragmentLine = (slug) => `Shared docs take fragments, not edits, so two crews never conflict on one doc: never edit the body of the feature map (${FEATURE_MAP}), the product decisions file (${PRODUCT_DECISIONS}), the architecture doc, or a knowledge doc or rule file that already exists. Write each section you add or change to your crew's fragment of that doc instead: \`<doc without .md>.d/${slug}.md\` (${FEATURE_MAP.replace(/\.md$/i, '.d')}/${slug}.md), and for a rule file \`${RULES_DIR}.d/<area>/${slug}.md\`. Read a shared doc together with its fragments dir, since an earlier crew of this run may have changed it there. A fragment holds whole sections: a heading the doc already has replaces that section with its subsections, a new heading is appended at the end, and a section whose body is only \`<!-- remove -->\` deletes it. A knowledge doc's frontmatter (\`verified\`, \`sources\`) you still edit in the doc itself; a merge conflict on frontmatter alone resolves itself. A rule file's frontmatter goes in its fragment's frontmatter, never in the rule file. A new knowledge doc or ADR you create is yours, so write it directly; a new rule starts as a fragment too. \`factory stitch\` folds every fragment into its doc when the run ends. Crew product calls are never yours to write, in the product decisions file or its fragment: the factory records them there when the run ends (\`factory product-calls\`).`
 
 // rule globs: begin
 // the glob dialect of a rule file's `paths`, as bin/knowledge.ts globToRegExp. Paths are `/`-separated (a `\` is a `/`, in
@@ -976,11 +976,11 @@ function heavyLine(crew, expect, testsSince = null, more = '') {
 // the member side of the one heavy slot, from the same values as heavyLine. Its
 // label is <slug>-check, so the reap after each member also clears a member run's orphans.
 const memberHeavyLines = (crew) => [
-  'Run a build, a browser test or a whole test suite through the one heavy slot: the program and its arguments go after the `--` of the line below, with no shell, and the Bash timeout is 600000 because the slot wait counts against it.',
+  'A build, a browser test or a whole test suite goes through the one heavy slot, the line below: program and arguments after the `--` (no shell), Bash timeout 600000 because the slot wait counts against it.',
   `${heavyParts(crew).prefix} <program> <arguments>`,
-  'A result with "ran": false means the slot was busy: report it, never retry it another way.',
-  'A result with "pending": true means the run goes on in the background: run the same line again, unchanged, to wait for its result: rerunning the same command line collects a pending heavy run instead of starting a new one.',
-  `That slot runs in the crew worktree ${crew.e.worktree}, on the crew branch, so it never sees your own worktree's changes: a green result from it proves nothing about them. Prove your own change with a plain node --test in your own worktree.`,
+  'A result with "ran": false means the slot was busy: report it.',
+  'With "pending": true the run goes on in the background: the same line, run again unchanged, collects a pending heavy run instead of starting a new one.',
+  `That slot runs in the crew worktree ${crew.e.worktree}, on the crew branch, so a green result from it proves nothing about your own worktree's changes.`,
 ]
 
 // a lean entry carries no scope or acceptanceTest, because the goal file holds them under these headings
@@ -1000,7 +1000,7 @@ const answersFor = (crew, name) => {
 // the earlier member branch a resumed task (or `fix, <what>`) carries over from a run before this one: the factory lists it in
 // entry.prior only when the crew branch lacks its commits (factory.ts priorBranches); '' when none, or when rulingStep merged it
 const priorOf = (crew, at) => {
-  const p = (Array.isArray(crew.e.prior) ? crew.e.prior : []).find((x) => x && x.at === at && typeof x.branch === 'string' && !(crew.priorMerged || []).includes(x.branch))
+  const p = (Array.isArray(crew.e.prior) ? crew.e.prior : []).find((x) => x && x.at === at && typeof x.branch === 'string' && (typeof safeBranch !== 'function' || safeBranch(x.branch)) && !(crew.priorMerged || []).includes(x.branch))
   return p ? p.branch : ''
 }
 
@@ -1057,12 +1057,13 @@ const pendingOutOfBudget = (b) => !(Number.isFinite(b.ageMs) && Number.isFinite(
 const secs = (ms) => (Number.isFinite(ms) ? Math.round(ms / 1000) : '?')
 const pendingOf = (r) => !!(r.parsed && (r.parsed.pending === true || (isPlainObject(r.parsed.heavy) && r.parsed.heavy.pending === true)))
 
-async function check(crew, expect, testsSince = null, more = '') {
+// line: a ready heavy line to run in place of the check's (the red proof, scope.js), polled the same way
+async function check(crew, expect, testsSince = null, more = '', line = '') {
   let r, h
   for (let round = 1, polls = 0; round <= HEAVY_WAIT_ROUNDS; polls++) {
     // a green check gates already ran (never one with --tests-since, which gates does not send)
-    const pre = round === 1 && polls === 0 && expect === 'green' && !testsSince && !more ? takeGate(crew, 'green') : null
-    r = pre ?? (await runFactory(crew, 'heavy', 'ok', heavyLine(crew, expect, testsSince, more)))
+    const pre = round === 1 && polls === 0 && expect === 'green' && !testsSince && !more && !line ? takeGate(crew, 'green') : null
+    r = pre ?? (await runFactory(crew, 'heavy', 'ok', line || heavyLine(crew, expect, testsSince, more)))
     h = r.parsed && typeof r.parsed === 'object' ? r.parsed.heavy : null
     if (pendingOf(r)) {
       const b = budgetOf(r, h)
@@ -1099,8 +1100,8 @@ function docsLines(crew) {
     '- the skill and agent prose (.claude/skills/*/*.md, .claude/agents/*.md, and any SKILL.md or agents/*.md in your files) that describes the behaviour you changed, so it never says the opposite of the code.',
     fragmentLine(crew.slug),
     'Done check, before you report: list each doc fragment your crew owns and confirm it changed whenever behaviour changed.',
-    'Those .md doc paths are yours to edit even when they are outside your files list; never edit the YAML frontmatter of a persona or skill file outside your files list.',
-    'Tests: add or edit regression tests for your own fixes in the files you may change. Never edit a test a tester wrote (the acceptance test, written before the build, and any regression case a tester wrote first): that is the proof of your work, so it stays read-only to you; when one is wrong, say so in your report.',
+    'Those .md doc paths are yours to edit even when they are outside your files list; the owns check refuses a change to the YAML frontmatter of a persona or skill file outside it.',
+    'Tests: add regression tests for your own fixes in the files you may change. A test a tester wrote is the proof of your work, so the engine refuses a builder commit that changes one; when one is wrong, say so in your report.',
   ]
 }
 
@@ -1129,7 +1130,7 @@ function contractLines(crew) {
     ...(c ? quotedContract(c) : []),
     ...QC_CAUSES,
     '',
-    `Self-check, before you report DONE: end your proof field with a "Self-check:" line, then one line per cause, "- Cause <n>: <proof>" with a test title that passes on your head or the file and symbol of the hunk that settles it, or "- Cause <n>: n/a, <why it cannot apply to this diff>"${c ? ', then one line per contract Requirement, "- Requirement: <its text> | <the test title that passes on your head>", and one per Docs item, "- Docs: <the doc or fragment you updated>"; a Requirement or Docs item that another task of this crew serves reads "| n/a, another task\'s" (or "- Docs: <item> | n/a, another task\'s")' : ''}. Fix what the self-check turns up before you report; never claim a proof you did not run. QC reads your self-check first.`,
+    `Self-check, before you report DONE: end your proof field with a "Self-check:" line, then one line per cause, "- Cause <n>: <proof>" with a test title that passes on your head or the file and symbol of the hunk that settles it, or "- Cause <n>: n/a, <why it cannot apply to this diff>"${c ? ', then one line per contract Requirement, "- Requirement: <its text> | <the test title that passes on your head>", and one per Docs item, "- Docs: <the doc or fragment you updated>"; a Requirement or Docs item that another task of this crew serves reads "| n/a, another task\'s" (or "- Docs: <item> | n/a, another task\'s")' : ''}. Fix what the self-check turns up before you report: QC reads your self-check first.`,
   ]
 }
 
@@ -1140,13 +1141,27 @@ function testerContractLines(crew) {
   if (!c) return []
   return [
     ...quotedContract(c),
-    'Each Requirement line names the test that proves it. Write each of those your task covers with exactly the title the line names, asserting what the Requirement says; when a named test cannot be written as titled (it duplicates another, or the title misstates the Requirement), write the closest one and say which title you used and why in your report.',
+    'Each Requirement line names its test: write each one your task covers with exactly the title the line names, where QC looks for it; where a title cannot be kept, use the closest and report why.',
   ]
 }
 
-// the five checkable rules a builder's code is held to, and the rules a tester's tests are held to (core rule 13)
+// the five checkable rules a builder's code is held to (core rule 13)
 const QUALITY = 'Code quality, five rules: one responsibility per function and module; extract instead of duplicating; errors named and never swallowed; validation at the boundary; the idioms of the persona\'s stack.'
-const TEST_QUALITY = 'Test quality: a test asserts observable behaviour through public entry points, mocks only at process or network edges, and each test must fail without the change (core rule 13).'
+// The test-writer's own block. Its tests are the crew's verifier, so each rule carries the reason it exists. The first and the
+// last say what the engine does (the red proof; the refusal of a test-writer branch that changes product code), so neither is
+// a rule the prompt has to carry alone. The contract's titles follow it (testerContractLines).
+const TESTER_LINES = [
+  'Your tests are the crew\'s verifier: the builder builds to them, QC rules by them.',
+  '- Each test must fail without the change, for the reason the change fixes: the engine\'s red proof runs the acceptance test on the unbuilt code and refuses a pass.',
+  '- Assert observable behaviour through the public entry points the contract names, mocking only at process or network edges: a test of wording, spelling or private structure breaks on a harmless rewrite and misses a real fault.',
+  '- Cover each contract item your task serves, with its failure and boundary cases; report which item each test proves, and what you left untested and why.',
+  '- Change no product code outside your task\'s files: the engine refuses such a branch.',
+]
+// How a member runs its own tests. The runner is the project's own: args.ankur.testRunner, which factory start takes from
+// targetedTests.runner, else from a package.json test script that uses node --test (testRunnerArg in bin/factory/start.ts). A
+// project that names none gets the same line with no tool in it. Read lazily, so a step test that stubs F needs no extra stub.
+const testRunner = () => (typeof F.testRunner === 'string' ? F.testRunner.trim() : '')
+const memberTestsLine = () => `Prove your own change with only the test files that cover it, one plain command${testRunner() ? ` (\`${testRunner()} <files>\`)` : ''}; the stage's green step runs the acceptance test.`
 const architectureLine = (crew) => `Before designing, read the Principles of the architecture doc ${crew.e.architecture || 'docs/architecture.md'} and keep to them.`
 
 function memberPrompt(crew, role, parts) {
@@ -1160,7 +1175,7 @@ function memberPrompt(crew, role, parts) {
   if (role === 'builder' && e.workType === 'refactor') lines.push('This is a move or refactor crew: behaviour must stay the same, and any behaviour change is a QUESTION, never part of the diff.', '')
   lines.push(...parts.body)
   if (role === 'builder') lines.push('', ...docsLines(crew), '', ...contractLines(crew))
-  if (role === 'tester') { const tl = testerContractLines(crew); if (tl.length) lines.push('', ...tl) }
+  if (role === 'tester') { const tl = testerContractLines(crew); lines.push('', ...TESTER_LINES, ...(tl.length ? ['', ...tl] : [])) }
   lines.push(
     '',
     PROOF,
@@ -1170,22 +1185,20 @@ function memberPrompt(crew, role, parts) {
     ...(role === 'writer' ? [] : [DIFF, '']),
     ...(role === 'builder' || parts.debug ? [DEBUG, ''] : []),
     ...(role === 'builder' ? [QUALITY, architectureLine(crew), ''] : []),
-    ...(role === 'tester' ? [TEST_QUALITY, ''] : []),
     REPO_RULES,
     '',
     SHELL,
     '',
-    'Members run plain single `node --test <files>` commands; the stage green step runs the acceptance test.',
+    memberTestsLine(),
     '',
     ...(parts.inCrewWorktree ? memberHeavyLines(crew).slice(0, -1) : memberHeavyLines(crew)),
     '',
     FOREGROUND,
     '',
     REFUSAL,
-    PKILL,
     '',
     ...(parts.trailers || ['Every commit you make ends with these trailers:', `Ankur-Crew: ${crew.slug}`, `Ankur-Role: ${TRAILER_ROLE[role]}`]),
-    "They go in the message's last block, with no blank line between them or before any other trailer, or git does not read them. Add no other trailer or attribution line (Co-Authored-By, Claude-Session, generated-by) unless your harness asks for it and the repository's own rules do not forbid it; the repository's CLAUDE.md and rules win over the harness default. When another trailer is present, it goes in the same final paragraph as Ankur-Crew and Ankur-Role, with no blank line between any of them. Write the end of the message like this:",
+    "They go in the message's last block, with no blank line between them or before any other trailer, or git does not read them. Add no other trailer or attribution line (Co-Authored-By, Claude-Session, generated-by) unless your harness asks for it and the repository's own rules do not forbid it; one that is present goes in that same block. Write the end of the message like this:",
     '',
     'Subject line',
     '',
@@ -1197,7 +1210,7 @@ function memberPrompt(crew, role, parts) {
     `After each commit, run \`node ${sh(`${F.plugin}/bin/factory.ts`)} commit-trailers --repo ${parts.inCrewWorktree ? sh(crew.e.worktree) : typeof crew.e.repo === 'string' && crew.e.repo !== '' ? CHECKOUT : '.'}\` and check that its JSON has "unparsed" empty and "crew" and "role" as named above; if not, fix the message with git commit --amend. A merge refuses a commit whose Ankur-Crew or Ankur-Role git cannot read.`,
     '',
     'You have no Agent tool; do the work yourself.',
-    `${parts.inCrewWorktree ? `Work and commit on the crew branch ${crew.e.branch} in the crew worktree ${crew.e.worktree}` : 'Commit on your branch'} and report the branch and commit. Put your proof in the proof field. marker is DONE when finished, CHECKPOINT when you must stop early (put a handoff note in text), QUESTION, BLOCKED or PROPOSAL when you cannot go on.`,
+    `${parts.inCrewWorktree ? `Work and commit on the crew branch ${crew.e.branch} in the crew worktree ${crew.e.worktree}` : 'Commit on your branch'} and report the branch and commit. marker is DONE when finished, CHECKPOINT when you must stop early (put a handoff note in text), QUESTION, BLOCKED or PROPOSAL when you cannot go on.`,
   )
   return lines.join('\n')
 }
@@ -1213,7 +1226,7 @@ function taskPrompt(crew, task, note) {
   if (task.role === 'builder') {
     const tf = testerFiles(crew)
     const ro = tf.length ? tf : ownTestsOf(crew)
-    if (ro.length) body.push(`Test files, read-only to you (a tester wrote them before your build as the proof of it; never edit them, and add any regression test of your own in your files): ${ro.join(', ')}`)
+    if (ro.length) body.push(`Test files, read-only to you (a tester wrote them before your build): ${ro.join(', ')}`)
   }
   body.push('', 'Brief:', task.brief)
   if (answers.length) body.push('', 'Answers to your earlier questions:', ...answers)
@@ -1305,7 +1318,7 @@ function resolverPrompt(crew, what, conflicts) {
     `Work in the crew worktree ${e.worktree} (branch ${e.branch}). Do not make a new worktree.`,
     `Conflicting files: ${conflicts.length ? conflicts.join(', ') : 'none listed; run git status to find them'}`,
     `Run git as git -C ${e.worktree} <command> so it acts on the crew worktree whatever your working directory is.`,
-    'Resolve every conflict, keep both sides intent, run plain single `node --test <files>` commands (never the acceptance test, which the stage green step runs), and commit the merge. Never edit an acceptance-test file to make it pass.',
+    'Resolve every conflict, keeping the intent of both sides, and commit the merge. Never edit an acceptance-test file to make it pass.',
   ]
   return memberPrompt(crew, 'resolver', { start: [], body })
 }
@@ -1341,6 +1354,8 @@ async function runMember(crew, role, makePrompt, opts, at, first = null) {
     const got = {}
     report = await ask(crew, role, makePrompt(resume), { ...opts, schema: MEMBER_SCHEMA, at, labelOut: got })
     label = got.label
+    // a branch name that is no plain word is dropped here (a brief or a stop text may repeat it); a DONE with one stops at integrate
+    if (report && typeof report === 'object' && typeof report.branch === 'string' && report.branch && report.marker !== 'DONE' && typeof safeBranch === 'function' && !safeBranch(report.branch)) report.branch = ''
     const reason = !report || typeof report !== 'object' ? 'no report' : report.marker === 'CHECKPOINT' ? 'CHECKPOINT' : null
     if (!reason) {
       if (report.marker !== 'QUESTION') break
@@ -1758,7 +1773,7 @@ function rerunOf(crew, role, makePrompt, opts, at) {
   return async (note) => {
     const rep = await runMember(crew, role, makePrompt, opts, at, { reason: 'product change', note, branch: '' })
     crew.proofs.push(`${at}: ${rep.proof} (after a main-session change)`)
-    await integrate(crew, rep.branch, at, rep.rides || [])
+    await integrate(crew, rep.branch, at, rep.rides || [], role)
     return true
   }
 }
@@ -1969,19 +1984,81 @@ async function resolveConflicts(crew, what, conflicts, at) {
 
 const conflictsOf = (r) => (r.parsed && Array.isArray(r.parsed.conflicts) ? r.parsed.conflicts.map(String) : [])
 
+// a branch name the engine takes from a member or a resume entry: plain characters only, so it is no option and no range
+const safeBranch = (b) => typeof b === 'string' && /^[A-Za-z0-9_][A-Za-z0-9._\/+-]*$/.test(b) && !b.includes('..') && !b.endsWith('.lock')
+
 // one integration at a time per crew
 // rides: the steps that ride on the first integrate call (the member's crew-learned record before it, the steps after it that the
 // stage makes next); a second call, after the resolver, carries none
-function integrate(crew, branch, at, rides = []) {
-  const job = crew.lock.then(() => integrateNow(crew, branch, at, rides))
+// role: the role the stage started the branch's member with (tester, builder, writer). factory integrate decides from it, never from
+// the Ankur-Role trailer of the branch's commits, what the branch may change; '' for a branch whose member is not known
+// review: a test change the engine kept out of the merge goes to a tester fix member (testsKept) once the merge is done
+function integrate(crew, branch, at, rides = [], role = '', review = true) {
+  const kept = []
+  // a member names its own branch: one the engine cannot use as a plain word is refused before it reaches a command or a brief
+  if (typeof branch === 'string' && branch && !safeBranch(branch)) return Promise.reject(new Stop('BLOCKED', `the member reported a branch name the engine does not take: ${JSON.stringify(branch)}. A branch name holds letters, digits, dot, underscore, slash, plus and hyphen only. Rename the branch, or rerun the task.`, at))
+  // a test-writer branch that waits for its turn: a branch of another role that holds its commits lets it go first
+  const waits = (crew.testersPending ??= new Set())
+  if (role === 'tester') waits.add(branch)
+  const job = crew.lock.then(() => integrateNow(crew, branch, at, rides, role, kept)).finally(() => waits.delete(branch))
   crew.lock = job.catch(() => {})
-  return job
+  // outside the lock: the tester's own merge takes it
+  return review ? job.then(async (head) => (kept.length ? (await testsKept(crew, branch, kept, at), crew.head || head) : head)) : job
 }
 
-async function integrateNow(crew, branch, at, rides = []) {
-  const command = `integrate --slug ${sh(crew.slug)} --branch ${sh(branch)}`
+// the files of the crew's tester tasks, which a tester's branch may change though they are no test by name (a manifest or a
+// config the planner gave it); factory integrate lets a tester change nothing else that is product code
+const testerTaskFiles = (crew) => [...new Set(((crew.tasks && crew.tasks.length ? crew.tasks : crew.e.tasks) || []).filter((t) => t && t.role === 'tester').flatMap((t) => t.files || []).filter((f) => typeof f === 'string' && f && !f.includes(',')))]
+const roleFlags = (crew, role, pending = '') => {
+  if (!['tester', 'builder', 'writer'].includes(role)) return ''
+  const own = role === 'tester' ? testerTaskFiles(crew) : []
+  // pending: the branch being merged, whose own name is left out; '' for a call that names no waiting branch
+  const waits = pending ? [...(crew.testersPending || [])].filter((b) => b !== pending) : []
+  return ` --role ${sh(role)}${own.length ? ` --tester-files ${sh(own.join(','))}` : ''}${waits.length ? ` --testers-pending ${sh(waits.join(','))}` : ''}`
+}
+const listOf = (r, key) => (r.parsed && Array.isArray(r.parsed[key]) ? r.parsed[key].map(String).filter(Boolean) : [])
+
+// A builder, fix builder or writer branch that changed a test file a tester owns: the engine merged the branch without that change
+// (integrate --keep-tests). The change itself goes to a tester fix member, who owns those files and decides whether the tests need
+// it, the same hand-over greenFix makes when a fix builder names a tester file.
+async function testsKept(crew, branch, files, at) {
+  const detail = [
+    `The engine started the member of branch ${branch} as a builder, and its branch changes test files a tester owns: ${files.join(', ')}. A builder may not change them, so the engine merged the branch without those changes; the crew branch still holds the tester's version of each.`,
+    `See what the builder wanted with: git diff ${sh(`${crew.e.branch}...${branch}`)} -- ${files.map(sh).join(' ')}`,
+    'You own these files. Where the tests are wrong or out of date for the goal, make the change yourself and commit it. Where the builder bent a test to fit its code, change nothing and say so in your report. Change no product code.',
+  ].join('\n')
+  log(`integrate: crew ${crew.slug}, ${branch} merged without its changes to tester files (${files.join(', ')}); a tester looks at them`)
+  await fixBuilder(crew, `a test change a builder made on ${branch}`, detail, 'tester', '', at)
+}
+
+async function integrateNow(crew, branch, at, rides = [], role = '', kept = [], pending = true) {
+  let command = `integrate --slug ${sh(crew.slug)} --branch ${sh(branch)}${roleFlags(crew, role, pending ? branch : '')}`
   let r = await runFactory(crew, command, 'merged', null, null, rides)
   if (r.met) return moved(crew, headOf(r))
+  // engine-attributed roles: a tester branch that changes product code stops the crew, as a branch with bad trailers does
+  const product = listOf(r, 'productTouched')
+  if (product.length) throw new Stop('BLOCKED', `${branch} not merged: the engine started its member as a test-writer, and the branch changes product code: ${product.join(', ')}. A test-writer changes tests only. Give that change to a builder task, or rerun the task.`, at)
+  // a branch that holds commits of a test-writer branch still waiting for its turn: that branch is merged first, under its own
+  // role, so its files are on record; its own turn then finds nothing left to merge. (A branch that holds a test-writer's
+  // commits of no waiting branch is refused with a reason, which stops the crew below.)
+  const testerFirst = listOf(r, 'testerFirst')
+  if (testerFirst.length) {
+    for (const b of testerFirst) {
+      await integrateNow(crew, b, at, [], 'tester', kept, false)
+      crew.testersPending.delete(b)
+    }
+    command = `integrate --slug ${sh(crew.slug)} --branch ${sh(branch)}${roleFlags(crew, role)}`
+    r = await runFactory(crew, command, 'merged')
+    if (r.met) return moved(crew, headOf(r))
+  }
+  // any other member's branch that changes a tester's test files merges without those changes; a tester looks at them after the merge
+  const guardedTouched = listOf(r, 'guardedTouched')
+  if (guardedTouched.length) {
+    command = `${command} --keep-tests`
+    r = await runFactory(crew, command, 'merged')
+    kept.push(...guardedTouched)
+    if (r.met) return moved(crew, headOf(r))
+  }
   // commits whose Ankur-Crew or Ankur-Role line git does not parse as a trailer: a stop that names them, never a resolver or a QC role FAIL
   const bad = r.parsed && Array.isArray(r.parsed.trailers) ? r.parsed.trailers.map(String) : []
   if (bad.length) throw new Stop('BLOCKED', `${branch} not merged: git does not parse the Ankur-Crew or Ankur-Role trailer of ${bad.join('; ')}. The trailers must be the last block of the message, with no blank line between Ankur-Crew, Ankur-Role and any other trailer. Reword those commits, or rerun the task.`, at)
@@ -2066,7 +2143,7 @@ async function runTask(crew, task) {
   crew.proofs.push(`${task.name}: ${report.proof}`)
   // the hand-back a task that runs after this one reads in its prompt (afterLines in prompts.js)
   ;(crew.handBacks ??= {})[task.name] = { proof: String(report.proof ?? ''), text: String(report.text ?? '') }
-  await integrate(crew, report.branch, at, [...(report.rides || []), ...nextTaskRides(crew, task)])
+  await integrate(crew, report.branch, at, [...(report.rides || []), ...nextTaskRides(crew, task)], task.role)
 }
 
 // pendingCall for the member that starts right after it. on a resume the member's admission rides on the crew's second inbox
@@ -2164,7 +2241,7 @@ async function fixBuilder(crew, what, detail, role = 'builder', prev = '', at = 
   // that lands can only move the head, so a check that is due now is due after it. The ride is a plain object (runner.js).
   const passedHere = crew.testsAt !== undefined && crew.testsAt === (crew.moves || 0)
   const check = backstop && !passedHere ? [testsCheckRide(crew)] : []
-  await integrate(crew, report.branch, at, [...(report.rides || []), ...check, ...after()])
+  await integrate(crew, report.branch, at, [...(report.rides || []), ...check, ...after()], role)
 }
 
 // integrate then tests-check: the tests check of testsBackstop after a merge (--tests-check-after); its body waits in crew.rode
@@ -2225,7 +2302,7 @@ async function rulingStep(crew, membersRan) {
   crew.step = 'qc'
   crew.priorMerged = crew.priorMerged || []
   for (const p of stopped) {
-    await integrate(crew, p.branch, 'qc')
+    await integrate(crew, p.branch, 'qc', [], ['tester', 'builder', 'writer'].includes(p.role) ? p.role : '')
     crew.priorMerged.push(p.branch)
     crew.proofs.push(`${p.at}: the commits of its stopped member branch ${p.branch} were merged on resume`)
   }
@@ -2344,9 +2421,12 @@ async function testsBackstop(crew, what) {
   // an extra line per run, so no run shares testsGuard's cache key or another run's (the runtime caches by prompt)
   const check = (k) => runFactory(crew, `tests-check --slug ${sh(crew.slug)}`, 'ok', null, testsCheckExtra(crew, `Backstop: ${n}.${k}`))
   const r = await check(1)
+  if (typeof noteTestsCheck === 'function') noteTestsCheck(crew, r)
   if (r.met) passedAt(crew, 'testsAt')
   const touched = !r.met && r.parsed && Array.isArray(r.parsed.touched) ? r.parsed.touched : []
   if (!touched.length) return
+  // with the engine's record a commit's label decides nothing, so splitting and relabelling commits clears nothing: the stop is testsGuard's
+  if (r.parsed.by === 'engine') return
   const lines = touched.map((t) => `- ${t && t.commit} (Ankur-Role: ${t && t.role}): ${t && Array.isArray(t.files) ? t.files.join(', ') : ''}`)
   const at = crew.step
   const label = `${what}, builder commits on tester files`
@@ -2486,7 +2566,7 @@ function plannerPrompt(crew, errors) {
   if (rules.length) lines.push('', "Rules index (area rules, each loaded for the files its globs match). List a rule file in a task's reads when one of its globs matches one of the task's files:", ...rules.map((r) => `- ${r.path}: ${r.paths.join(', ')}`))
   const names = Object.keys(PERSONAS)
   if (names.length) {
-    lines.push('', "Personas (project agents, each specialised by stack and area). Give every builder and tester task the editing persona whose stack and area fit the task's files; a task never spans two personas' areas, so split it instead; persona is null only when no persona fits. A persona covers a file when an area its description names covers it, and a named file glob (a wildcard file name in a directory, such as every .ts file of plugins/ankur/bin) covers that directory and everything below it; a task whose files a persona covers never has persona null, and a task that has persona null for files no persona covers carries noPersona, one sentence on why (it is logged as a decision). A read-only persona is a judge and never takes a task:")
+    lines.push('', "Personas (project agents, each specialised by stack and area). Give every builder and tester task the editing persona whose stack and area fit the task's files; a task never spans two personas' areas, so split it instead; persona is null only when no persona fits. A persona covers a file when an area its description names covers it, and a named file glob (a wildcard file name in a directory, such as every .ts file of src/api) covers that directory and everything below it; a task whose files a persona covers never has persona null, and a task that has persona null for files no persona covers carries noPersona, one sentence on why (it is logged as a decision). A read-only persona is a judge and never takes a task:")
     for (const n of names) lines.push(`- ${n}: ${String((PERSONAS[n] && PERSONAS[n].description) || '')} (${PERSONAS[n] && PERSONAS[n].readOnly === true ? 'read-only' : 'editing'})`)
   } else {
     lines.push('', 'This project defines no personas: set persona to null on every task.')
@@ -2496,6 +2576,10 @@ function plannerPrompt(crew, errors) {
   if (contract) lines.push('', "The crew's contract (the goal file's ## Contract section), quoted. Give each test a Requirement line names to a tester task, whose builder comes after it:", ...contract.split('\n').map((l) => `> ${l}`))
   const answers = e.answers || []
   if (answers.length) lines.push('', 'Answers to earlier stops of this crew:', ...answers.map((a) => `- at ${a.at}: ${a.text}`))
+  // the project's own test runner (testRunner in prompts.js), so a task's Check names the tool the green check runs; no line when the
+  // project names none. A step test that loads this module alone has no testRunner, and gets no line.
+  const runner = typeof testRunner === 'function' ? testRunner() : ''
+  if (runner) lines.push('', `Member test command: \`${runner} <files>\``)
   lines.push('', 'Load the `subagent-limits:split-work` skill before splitting work.')
   if (errors) lines.push('', 'Your last plan failed these checks. Fix every one:', ...errors.map((x) => `- ${x}`))
   return lines.join('\n')
@@ -2661,7 +2745,8 @@ async function greenFix(crew, what, detail) {
     let prev = typeof err.branch === 'string' && err.branch !== '' && err.branch !== crew.e.branch ? err.branch : ''
     if (prev !== '') {
       try {
-        await integrate(crew, prev, crew.step)
+        // the tester fix that follows is the look at any test change the engine keeps out of this merge
+        await integrate(crew, prev, crew.step, [], 'builder', false)
         prev = ''
       } catch (ierr) {
         log(`green fix: crew ${crew.slug}, the stopped fix builder's branch ${prev} was not integrated (${String(ierr && ierr.message || ierr).slice(0, 300)}); the tester fix goes on and the code half gets the branch to merge`)
@@ -2797,10 +2882,92 @@ async function testsGuard(crew) {
   const attempt = (crew.e.answers || []).filter((a) => a && a.at === 'tests').length
   if (unmoved(crew, 'testsAt')) return
   const r = takeGate(crew, 'tests', (g) => g.attempt === attempt) ?? (await runFactory(crew, `tests-check --slug ${sh(crew.slug)}`, 'ok', null, testsCheckExtra(crew, attempt ? `Attempt: ${attempt}` : null)))
+  noteTestsCheck(crew, r)
   if (r.met) return passedAt(crew, 'testsAt')
   const touched = r.parsed && Array.isArray(r.parsed.touched) ? r.parsed.touched : []
+  // the engine's rule reads the files as they are at the head against its own record of what the testers landed, so putting a
+  // file back clears it; nothing is merged, proved or sent to QC on such a head
+  if (byEngine(r)) {
+    const files = [...new Set(touched.flatMap((t) => (t && Array.isArray(t.files) ? t.files.map(String) : [])))]
+    throw new Stop('BLOCKED', `${files.length ? `These files a test-writer landed are not as the engine recorded them:\n${files.map((f) => `- ${f}`).join('\n')}` : `the tests check did not pass:\n${r.out}`}\nOnly a test-writer's branch may change them, so the crew stops before QC and merges no branch. Put each file back as it was after the last test-writer merge that changed it (git log --first-parent -- <file> in the crew worktree shows that merge) and resume. To change one of them, resume after that with an answer whose role is tester.`, 'tests')
+  }
   const lines = touched.map((t) => `- ${t && t.commit} (Ankur-Role: ${t && t.role}): ${t && Array.isArray(t.files) ? t.files.join(', ') : ''}`)
   throw new Stop('BLOCKED', `${lines.length ? `These commits touch acceptance-test files a tester wrote:\n${lines.join('\n')}` : `the tests check did not pass:\n${r.out}`}\nThe QC engineer fails any builder or resolver commit that touches them, so the crew stops before QC. Drop those commits from the crew branch (or have the tester make the change) and resume.`, 'tests')
+}
+
+// what a tests-check body says beside its verdict: whether the engine's record decided it (by: engine), and whether the
+// crew's red proof is current, due or waived. A body with neither (an older factory, a crew with no engine record) changes nothing.
+const byEngine = (r) => !!(r && r.parsed && r.parsed.by === 'engine')
+function noteTestsCheck(crew, r) {
+  if (!r || !r.parsed) return
+  if (byEngine(r)) crew.testsByEngine = true
+  if (typeof r.parsed.redProof === 'string') crew.redProofState = r.parsed.redProof
+}
+// the QC brief's line on the tests check: with the engine's record the stage has already decided test protection on this head, and
+// a commit's own Ankur-Role line proves nothing about who wrote it
+const testsRuleLine = (crew) => (crew.testsByEngine
+  ? 'Test protection (step 7) is already decided on this head: the engine checked, from its own record of the members it started, that every acceptance-test file is as a test-writer left it, and a builder branch that changed one was merged without that change. Skip the commit-trailer check of step 7 and never FAIL for the Ankur-Role line of a commit that touches a test file.'
+  : 'A commit with Ankur-Role: resolver that touches an acceptance-test file is a FAIL (cause 4), the same as one with Ankur-Role: builder: cite the commit and the file.')
+
+// The red proof: the crew's tests must fail without the crew's build. The red check at the start of the crew runs before
+// any test exists, so a missing file satisfies it; factory red-proof runs the acceptance test on the base tree with only the crew's
+// test files, after the members are done, and wants a real failure. The tests check says when a proof is due (no proof on record
+// for the test files the head has now), so a head whose tests did not change costs nothing. It runs through the heavy slot, as
+// the checks do. A proof that fails goes once to the member who owns the tests; a second failure stops the crew for the program
+// manager, who answers at red-proof: with role tester to order a test change, with a text that starts `accept` to rule that the
+// tests stand as they are (factory red-proof --accept logs it), or with anything else to run the proof again (a fixed host).
+const proofAnswers = (crew) => (crew.e.resume === 'answers' && !crew.redProofAnswered ? freshAnswers(crew.e).filter((a) => a && a.at === 'red-proof' && typeof a.text === 'string') : [])
+const proofLine = (crew) => {
+  const { bin, dr, slug, prefix } = heavyParts(crew)
+  return `${prefix} node ${bin} red-proof --slug ${slug} ${dr}`
+}
+// what runs again on the head a tests fix moved: the checks that passed before it, and the tests check, which says whether a proof is due
+async function afterTestsFix(crew) {
+  await green(crew)
+  await scope(crew)
+  await testsGuard(crew)
+}
+async function redProof(crew) {
+  if (crew.redProofState !== 'due') return
+  const answers = proofAnswers(crew)
+  crew.redProofAnswered = true
+  const accept = answers.find((a) => a.role !== 'tester' && /^\s*accept\b/i.test(a.text))
+  if (accept) {
+    crew.step = 'red-proof'
+    const r = await runFactory(crew, `red-proof --slug ${sh(crew.slug)} --accept ${sh(accept.text.trim())}`, 'ok')
+    if (!r.met) throw new Stop('BLOCKED', `the program manager's ruling on the red proof could not be recorded:\n${r.out}`, 'red-proof')
+    crew.redProofState = 'waived'
+    crew.proofs.push(`red proof: not required, by the program manager's ruling: ${accept.text.trim()}`)
+    return
+  }
+  const rulings = answers.filter((a) => a.role === 'tester')
+  if (rulings.length) {
+    crew.step = 'red-proof'
+    await fixBuilder(crew, 'the program manager ruling at red-proof', rulingDetail('red-proof', rulings), 'tester', '', 'red-proof')
+    await afterTestsFix(crew)
+  }
+  for (let fixes = 0; crew.redProofState === 'due'; fixes++) {
+    crew.step = 'red-proof'
+    const r = await check(crew, 'red', null, '', proofLine(crew))
+    if (r.met) {
+      crew.redProofState = 'current'
+      crew.proofs.push(`red proof: the acceptance test fails without the build (exit ${r.parsed.exit}) on the base tree with the crew's test files`)
+      return
+    }
+    const env = envOf(r)
+    if (env) throw new Stop('BLOCKED', `the red proof fails on the environment, not the code, so it proves nothing: ${env}\nFix the host (install what it names) and resume the crew with an answer at red-proof.${knownOf(r)}\n${clip(r.out)}`, 'red-proof')
+    const missing = r.parsed && Array.isArray(r.parsed.missing) ? r.parsed.missing.map(String) : []
+    const said = missing.length ? `the acceptance test names files the tree without the build does not hold: ${missing.join(', ')}` : 'the acceptance test passes without the build: on the base tree with only the crew\'s test files it exits 0, so the tests do not test the change'
+    if (fixes >= 1) throw new Stop('BLOCKED', `the red proof still fails after a fix: ${said}.\n${clip(r.out)}\nAnswer at red-proof: with role tester to order a test change; with a text that starts with the word accept and the reason, to rule that these tests stand as they are; any other answer runs the proof again.`, 'red-proof')
+    const owner = testerFiles(crew).length ? 'tester' : 'builder'
+    const detail = [
+      `The engine ran the crew's acceptance test (${acceptanceOf(crew.e)}) on the code without the build: the base tree, with only the crew's test files laid on it. It must fail there, and it did not: ${said}.`,
+      'A test that passes without the change does not test the change. Rewrite the tests so that each one asserts the behaviour this crew builds and fails on the code without it. Change no product code, and never weaken a test to make it fail for another reason (a missing file, a broken import).',
+      `The output of that run:\n${clip(r.out)}`,
+    ].join('\n')
+    await fixBuilder(crew, 'red proof: the tests pass without the build', detail, owner)
+    await afterTestsFix(crew)
+  }
 }
 
 // the same rule as register.ts verdictLine (qcRuling and markerOf): skip blank and heading lines, except a heading whose
@@ -3160,17 +3327,21 @@ const ltcLinesOf = (text) => String(text ?? '').replace(/\r\n?/g, '\n').split('\
 const TRUST_PATH_LINE = 'A known defect on a trust or money path the diff touches (an auth, permission, approval, proof or audit check that fails open; a charge, budget, spend or payment amount that can be wrong) is a FAIL even when an ADR or the goal file permits it: write it as cause 1 or 2 with "trust path" in its label, quote the defect, and add a design QUESTION when the ADR is what allows it.'
 
 // the QC brief's rule lines give data and say where to look; the verdict rule in agents/qc-engineer.md is the one rulebook
-const RULEBOOK_LINE = 'The verdict rule in your instructions decides what fails this crew, and the stage holds you to its finding form: a ## Findings line counts only when its bold label names cause 1 to 5 (or a cause 6 that holds) and it cites a `file` and symbol, a hunk or a contract Requirement. The lines below give data and say where to look; none adds a cause, and where one seems to, the verdict rule wins.'
+const RULEBOOK_LINE = 'The verdict rule in your instructions decides what fails this crew: a finding counts only when its cause is 1 to 5 (or a cause 6 that holds) and it cites a file and symbol, a hunk or a contract Requirement. The lines below give data and say where to look; none adds a cause, and where one seems to, the verdict rule wins.'
 
-// the crew contract and the builder's self-check: QC rules against the same bar the builder was given, and reads the builder's own
-// answer to each cause first instead of finding the gap from scratch
+// the QC of a Workflow run answers through the schema (qcSchema), never a text report: the model writes each fact once and the stage
+// renders the report. The rest of the brief and the agent file name the parts of the text report, so this paragraph maps them to fields.
+const TYPED_ANSWER = 'You answer through the structured fields, not a text report: the stage renders the report file from them, so write each fact once. Where your instructions or this brief name a part of the text report, fill the field instead: the VERDICT line is `verdict`; the Head and Patch lines are `head` and `patch`; the rest of ## Proof checked is `proof`; each ## Findings item is one entry of `findings`, whose cause number, trust path mark and (after a fix round) scope are the fields `cause`, `trustPath` and `scope`, not label text; each ## Prior findings line is one entry of `prior`; a ## Notes line is one entry of `notes`, a "- FOLLOW-UP:" line one of `followUps`, and a LONG-TERM-COST line one of `longTermCosts`. `findings` holds only what fails the crew: it is empty on a PASS and has at least one entry on a FAIL.'
+
+// the crew contract and the builder's self-check: QC rules against the same bar the builder was given. It forms its own reading first
+// and then holds the builder's answer to each cause against it, so the builder's account does not anchor the ruling
 function selfCheckLines(crew) {
   const has = typeof crew.e.contract === 'string' && crew.e.contract.trim() !== ''
   return [
     has
       ? "Crew contract: the ## Contract section of the goal file. Each Requirement line names the test that proves it; a Requirement that test does not prove on the head is a missed goal (cause 4), and a Docs item the diff left stale goes under ## Notes."
       : 'Crew contract: none in the goal file; rule from the goal, the approved scope and the acceptance test.',
-    'Builder self-check: each builder proof ends with "Self-check:" lines, one per cause and one per contract item (a builder that owns part of the crew marks the items another task serves "n/a, another task\'s"). Read them first, as a map of where to look. Rule each cause on the diff and the head, by the rules for evidence in your instructions: a self-check line whose proof does not hold, or an n/a whose reason is false, is a note, and a finding only when the cause it speaks of is itself broken. A self-check line is a claim, never evidence on its own.',
+    'Builder self-check: each builder proof ends with "Self-check:" lines, one per cause and one per contract item (a builder that owns part of the crew marks the items another task serves "n/a, another task\'s"). Read them only after you have formed your own reading of the contract, the acceptance test and the diff; then check each line as a claim, and name each claim the diff does not support. Rule each cause on the diff and the head, by the rules for evidence in your instructions: a self-check line whose proof does not hold, or an n/a whose reason is false, is a note, and a finding only when the cause it speaks of is itself broken. A self-check line is a claim, never evidence on its own.',
     '',
   ]
 }
@@ -3210,7 +3381,7 @@ function greenResultLines(crew) {
 // the written-rule cause by QC round: open in round 1 only (the stage holds a cause-6 FAIL in round 1 only, see cause6Holds)
 function writtenRuleLine(crew) {
   if (!firstQcRound(crew)) return 'From QC round 2 on, a written-rule violation is a note under ## Notes, never a finding: cause 6 is closed.'
-  return 'The first-round rule for a written rule: a finding that quotes, word for word, a numbered Principle of the architecture doc or an item of a persona Standards section may fail the crew: write it as a line under ## Findings that begins "- **Cause 6, written rule (<file>).**" and whose first double-quoted span is the rule text, a whole numbered item without its number or one or more whole sentences of one item. A finding that quotes no written rule is a note, never a failure.'
+  return 'The first-round rule for a written rule: a finding that quotes, word for word, a numbered Principle of the architecture doc or an item of a persona Standards section may fail the crew: write it as a finding of cause 6 whose `rule` field holds the rule text, a whole numbered item without its number or one or more whole sentences of one item. A finding that quotes no written rule is a note, never a failure.'
 }
 
 // a report's findings under ## Findings (the whole text when the report has no such heading): each starts at a list item, "- ", "* " or
@@ -3324,8 +3495,203 @@ async function clearJudged(crew) {
   }
 }
 
+// ---------------------------------------------------------------- the typed QC answer
+// The QC of a Workflow run answers through a schema: the model judges and writes each fact once, as a field, and code does the rest.
+// The stage rules on the fields (readQc), and the text report every other reader takes (the merge gate, the hooks, the retro, the
+// UI, the next QC round) is rendered from them by qcReportText. bin/qc-report.ts renders the same bytes when the record step files
+// the report from the run's journal; qc-typed-report.check.ts holds the two equal. Keep them in step.
+const QC_CAUSE_NAMES = ['', 'broken behaviour', 'security', 'data loss', 'missed goal', 'work outside the goal', 'written rule']
+const QC_SCOPES = ['prior', 'fix diff', 'untouched']
+const QC_SHA = /^[0-9a-f]{40}$/
+
+// the schema of one QC answer. After a fix round every finding names its scope and the answer rules on each finding the fix round
+// got (`prior`), so the schema requires both then; a first-round answer has neither field.
+function qcSchema(crew) {
+  const afterFix = !!crew.lastQc
+  const str = (description) => ({ type: 'string', description })
+  const finding = {
+    type: 'object',
+    properties: {
+      cause: { type: 'integer', enum: [1, 2, 3, 4, 5, 6], description: 'The cause of the verdict rule this finding meets: 1 broken behaviour, 2 security, 3 data loss, 4 missed goal, 5 work outside the goal that changes behaviour, 6 a broken written rule.' },
+      ...(afterFix ? { scope: { type: 'string', enum: QC_SCOPES, description: 'Where the defect is: prior (a finding the fix round got and left open), fix diff (the fix diff brought it in) or untouched (code the fix diff did not touch).' } } : {}),
+      trustPath: { type: 'boolean', description: 'True when the defect is on a trust or money path the diff touches.' },
+      title: str('One line: what is wrong.'),
+      file: str('The repo-relative file the finding rules on. Empty only when `at` names a contract Requirement that no one file serves.'),
+      at: str('The symbol, line or hunk header in that file, or the contract Requirement the finding misses.'),
+      rule: str('Cause 6 only: the text of the written rule, word for word (a whole numbered item without its number, or whole sentences of one). Leave it out for any other cause.'),
+      evidence: str('The problem and the evidence: a command and its output, or the hunk.'),
+    },
+    required: ['cause', ...(afterFix ? ['scope'] : []), 'trustPath', 'title', 'file', 'at', 'evidence'],
+  }
+  return {
+    type: 'object',
+    properties: {
+      verdict: { type: 'string', enum: ['PASS', 'FAIL'] },
+      head: str('The 40 lowercase hex digits of git rev-parse at the head you ruled on.'),
+      patch: str('The patch id of the diff you ruled on, 40 lowercase hex digits. Empty when the diff is empty.'),
+      proof: str('Each claim of proof: what it was, whether it counts, which you re-ran and why.'),
+      ...(afterFix ? { prior: { type: 'array', description: 'One entry for each finding the fix round got.', items: { type: 'object', properties: { finding: str('The first line of the earlier finding.'), cause: { type: 'integer', enum: [1, 2, 3, 4, 5, 6], description: 'The cause number the earlier finding had.' }, state: { type: 'string', enum: ['CLOSED', 'OPEN'], description: 'An OPEN finding of cause 1 to 5 fails the crew: write it again in findings with scope prior.' }, evidence: str('CLOSED: the hunk of the fix diff that closes it. OPEN: what is still wrong.') }, required: ['finding', 'cause', 'state', 'evidence'] } } } : {}),
+      findings: { type: 'array', description: 'What fails the crew, one entry per defect. Empty on a PASS.', items: finding },
+      notes: { type: 'array', description: 'Everything that does not fail the crew, one entry per note. A question for the program manager starts with "QUESTION:".', items: { type: 'string' } },
+      followUps: { type: 'array', description: 'After a fix round: a defect in code the fix diff did not touch that is not cause 2 or 3 or a trust path, one entry each. The run lists them for after the merge.', items: { type: 'string' } },
+      longTermCosts: { type: 'array', description: 'One entry per long-term cost the change adds. Empty when it adds none: never an entry that says none.', items: { type: 'object', properties: { what: str('The cost, in a few words.'), later: str('What the client carries later.'), reversal: { type: 'string', enum: ['cheap', 'costly', 'irreversible'] } }, required: ['what', 'later', 'reversal'] } },
+      capturesRead: { type: 'array', description: 'Only when the brief asks you to read capture files: the name of each one you read.', items: { type: 'string' } },
+    },
+    required: ['verdict', 'head', 'patch', 'proof', ...(afterFix ? ['prior'] : []), 'findings', 'notes', 'followUps', 'longTermCosts'],
+  }
+}
+
+const qcIsObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
+const qcList = (v) => (Array.isArray(v) ? v : [])
+// a field that renders on one line: every line break (QC_LINE_BREAK) and every run of whitespace is one space, and a backtick is a single quote (the field may sit in backticks)
+const qcLine = (v) => (typeof v === 'string' ? v : '').replace(QC_LINE_BREAK, ' ').replace(/\s+/g, ' ').trim()
+const qcTick = (v) => qcLine(v).replace(/`/g, "'")
+// A line of free text never reads as a line a gate looks for: a heading, or the verdict, Head, Patch or long-term-cost line behind
+// the list marks and markup a reader skips. A backslash before it keeps the words and breaks every reader's match, wherever the line lands.
+const QC_HEADING = /^(\s*)(#{1,6}(?:\s|$))/
+const QC_GATE_WORD = /^(\s*(?:(?:[-*+>]|\d+[.)])\s*)*[*_`]*)((?:VERDICT|Head|Patch)[*_`]*\s*:|LONG-TERM-COST)/
+const qcPlain = (l) => l.replace(QC_HEADING, '$1\\$2').replace(QC_GATE_WORD, '$1\\$2')
+// a line that the long-term cost guard would read as a cost line (bin/guard.ts LINE_RE), and a cost name it would read as "none"
+const QC_COST_LINE = /^\s*(?:(?:[-*+>]|\d+[.)])\s*)*[*_`]*LONG-TERM-COST[*_`]*\s*:/
+const QC_NONE_WORD = /^[*_`\s]*(?:none|n\/a)(?![a-z0-9])/i
+const QC_REVERSALS = ['cheap', 'costly', 'irreversible']
+// The lines of a free-text field, the one place that says what a line is: the validator and the renderer both read a field through
+// it, so they cannot disagree. Every character some reader breaks a line at is one "\n" here: CR, LF, the line and paragraph
+// separators a multiline regex stops at, and the vertical tab, form feed, file to unit separators and next-line other splitters use.
+const QC_LINE_BREAK = /\r\n?|[\v\f\x1c-\x1e\x85\u2028\u2029]/g
+const qcLinesOf = (v) => (typeof v === 'string' ? v : '').replace(QC_LINE_BREAK, '\n').trim().split('\n').map((l) => l.replace(/\s+$/, ''))
+// true when a line of the field is one the cost guard would read as a cost line
+const qcHoldsCostLine = (v) => qcLinesOf(v).some((l) => QC_COST_LINE.test(l))
+// a free-text field as rendered lines: each line made plain, and a code fence left open is closed, so no field can swallow the lines
+// after it. Only the first line is ever written at column 0, after text the renderer chose.
+function qcBlock(v) {
+  const lines = qcLinesOf(v).map(qcPlain)
+  let open = false
+  for (const l of lines) if (/^\s*(```|~~~)/.test(l)) open = !open
+  if (open) lines.push('```')
+  return lines
+}
+const qcItem = (lead, v) => { const [first, ...rest] = qcBlock(v); return [`${lead}${first}`.replace(/\s+$/, ''), ...rest.map((l) => (l === '' ? '' : `  ${l}`))] }
+
+// The auxiliary fields of an answer (prior, notes, followUps, longTermCosts, capturesRead): what is wrong with them, the prior
+// entries and the costs that are well formed, and what the report says of each entry it drops or does not read as written.
+function qcAux(a) {
+  const problems = []
+  const said = []
+  const bad = (why, say) => { problems.push(why); said.push(`- (the stage ${say})`) }
+  for (const k of ['prior', 'notes', 'followUps', 'longTermCosts', 'capturesRead']) if (a[k] !== undefined && !Array.isArray(a[k])) bad(`its ${k} are not a list`, `dropped a malformed ${k} field`)
+  const prior = []
+  for (const [i, p] of qcList(a.prior).entries()) {
+    const n = `prior finding ${i + 1}`
+    const why = !qcIsObj(p) ? `${n} is not an object` : p.state !== 'CLOSED' && p.state !== 'OPEN' ? `${n} is neither CLOSED nor OPEN` : !Number.isInteger(p.cause) || p.cause < 1 || p.cause > 6 ? `${n} names no cause 1 to 6` : null
+    if (why !== null) bad(why, 'dropped a malformed prior entry')
+    else prior.push(p)
+  }
+  // a long-term cost is written from its field alone, and the merge waits on it: one the cost guard would not read as a cost is malformed
+  const costs = []
+  for (const [i, c] of qcList(a.longTermCosts).entries()) {
+    const n = `long-term cost ${i + 1}`
+    const why = !qcIsObj(c) ? `${n} is not an object` : qcLine(c.what) === '' ? `${n} names no cost` : QC_NONE_WORD.test(qcLine(c.what)) ? `${n} begins with "none" or "n/a", which reads as no cost: a change that adds no long-term cost has an empty longTermCosts list` : !QC_REVERSALS.includes(c.reversal) ? `${n} has a reversal that is not cheap, costly or irreversible` : null
+    if (why !== null) bad(why, 'dropped a malformed longTermCosts entry')
+    else costs.push(c)
+  }
+  // a cost the QC states in a note or a follow-up must be in longTermCosts, or it would be lost: the renderer makes such a line plain
+  for (const [k, name] of [['notes', 'note'], ['followUps', 'follow-up']]) {
+    for (const [i, t] of qcList(a[k]).entries()) if (qcHoldsCostLine(t)) bad(`${name} ${i + 1} holds a LONG-TERM-COST line: a long-term cost goes in longTermCosts, where the merge gate reads it`, `escaped a cost line in a ${k} entry`)
+  }
+  return { problems, said, prior, costs }
+}
+
+// Why a typed answer is not a verdict the stage can use, or null when it is one. The model can contradict itself in an answer
+// whose every field passes the schema (a PASS that lists findings, a head that is no SHA), and the stage never picks a reading: such an
+// answer is no verdict. The rules hold for every round, so the record step applies the same ones (bin/qc-report.ts qcAnswerProblem).
+function qcAnswerProblem(a) {
+  if (!qcIsObj(a)) return 'it is not an object'
+  if (a.verdict !== 'PASS' && a.verdict !== 'FAIL') return 'its verdict is neither PASS nor FAIL'
+  if (typeof a.head !== 'string' || !QC_SHA.test(a.head)) return 'its head is not 40 lowercase hex digits'
+  if (typeof a.patch !== 'string' || (a.patch !== '' && !QC_SHA.test(a.patch))) return 'its patch is neither 40 lowercase hex digits nor empty'
+  if (!Array.isArray(a.findings)) return 'its findings are not a list'
+  for (const [i, f] of a.findings.entries()) {
+    const n = `finding ${i + 1}`
+    if (!qcIsObj(f)) return `${n} is not an object`
+    if (!Number.isInteger(f.cause) || f.cause < 1 || f.cause > 6) return `${n} names no cause 1 to 6`
+    if (f.scope !== undefined && !QC_SCOPES.includes(f.scope)) return `${n} has a scope that is not prior, fix diff or untouched`
+    if (qcLine(f.title) === '') return `${n} has no title`
+    if (qcTick(f.file) === '' && qcTick(f.at) === '') return `${n} cites nothing: it needs a file, or the contract Requirement it misses`
+    if (qcBlock(f.evidence).join('') === '') return `${n} has no evidence`
+  }
+  if (a.verdict === 'PASS' && a.findings.length) return 'it rules PASS and lists findings: a PASS has none, and what does not fail the crew goes in notes'
+  // The rest of the answer is auxiliary. What is wrong there voids a PASS, which is only as good as all it says, and never a FAIL:
+  // its findings stand, and the report drops the bad entry and says so (qcReportText).
+  if (a.verdict !== 'PASS') return null
+  const x = qcAux(a)
+  if (x.problems.length) return x.problems[0]
+  // a finding the fix round got and left open still fails the crew (cause 6 is closed after the first round), so a PASS cannot hold one
+  for (const [i, p] of x.prior.entries()) if (p.state === 'OPEN' && p.cause !== 6) return `it rules PASS and leaves prior finding ${i + 1} OPEN: an open finding of cause 1 to 5 fails the crew, so write it in findings with scope prior, or rule it CLOSED with the hunk that closes it`
+  // The renderer makes a cost line in the proof or in prior evidence plain, so the cost guard does not read it. On a PASS such a
+  // line may be the one place the QC wrote a cost, and a named cheap cost beside it would hide it: the merge would not wait for
+  // the client. So a PASS holds no such line at all, whatever longTermCosts names: it is no verdict.
+  {
+    const where = qcHoldsCostLine(a.proof) ? 'its proof' : x.prior.map((p, i) => (qcHoldsCostLine(p.evidence) || qcHoldsCostLine(p.finding) ? `prior finding ${i + 1}` : '')).find((w) => w !== '')
+    if (where) return `${where} holds a LONG-TERM-COST line: name each long-term cost in longTermCosts, where the merge gate reads it, and quote no such line in the proof or the prior findings of a PASS`
+  }
+  return null
+}
+
+// one finding as the list item of the text report: the label the text readers know, then what it cites, its title and its evidence
+function qcFindingText(f) {
+  const label = `Cause ${f.cause}, ${QC_CAUSE_NAMES[f.cause]}${f.trustPath === true ? ', trust path' : ''}${QC_SCOPES.includes(f.scope) ? ` (${f.scope})` : ''}.`
+  const rule = f.cause === 6 && qcLine(f.rule) !== '' ? `"${qcLine(f.rule)}" ` : ''
+  const cites = [qcTick(f.file), qcTick(f.at)].filter((x) => x !== '').map((x) => `\`${x}\``).join(' ')
+  return [`- **${label}** ${rule}${cites}: ${qcLine(f.title)}`, ...qcBlock(f.evidence).map((l) => (l === '' ? '' : `  ${l}`))].join('\n')
+}
+
+// The text report of a typed answer that qcAnswerProblem passes, in the format agents/qc-engineer.md gives a text report. The gate
+// reads the verdict line, the Head and Patch lines and the LONG-TERM-COST lines from it, and each is written here from one field.
+function qcReportText(a) {
+  const out = [`VERDICT: ${a.verdict}`, '', '## Proof checked', `Head: ${a.head}`, ...(a.patch ? [`Patch: ${a.patch}`] : [])]
+  if (qcBlock(a.proof).join('') !== '') out.push(...qcItem('Checked: ', a.proof))
+  const x = qcAux(a)
+  const prior = x.prior
+  if (prior.length) out.push('', '## Prior findings', ...prior.flatMap((p) => qcItem(`- ${p.state === 'CLOSED' ? 'CLOSED' : 'OPEN'}: ${qcLine(p.finding)}${qcBlock(p.evidence).join('') !== '' ? '. ' : ''}`, p.evidence)))
+  out.push('', '## Findings', ...(a.findings.length ? a.findings.map(qcFindingText) : ['None.']))
+  const notes = [...qcList(a.notes).filter((n) => qcBlock(n).join('') !== '').flatMap((n) => qcItem('- ', n)), ...x.said]
+  const follow = qcList(a.followUps).filter((n) => qcLine(n) !== '').map((n) => `- FOLLOW-UP: ${qcLine(n)}`)
+  const costs = x.costs.map((c) => `LONG-TERM-COST: ${qcLine(c.what).replace(/\|/g, '/')} | later: ${qcLine(c.later).replace(/\|/g, '/')} | reversal: ${c.reversal}`)
+  out.push('', '## Notes', ...(notes.length || follow.length ? [...notes, ...follow] : costs.length ? [] : ['None.']), ...(costs.length ? [...(notes.length || follow.length ? [''] : []), ...costs] : []))
+  const captures = qcList(a.capturesRead).map(qcTick).filter((n) => n !== '')
+  if (captures.length) out.push('', '## Live captures read', ...captures.map((n) => `- ${n}`))
+  return `${out.join('\n')}\n`
+}
+
+// One QC result as the stage rules on it, whichever way the QC answered: {text, verdict, findings, why}.
+//  - typed (an object, as the schema gives): the verdict and the findings come from the fields, and `text` is the rendered report.
+//    An answer qcAnswerProblem refuses is no verdict, and `why` says what was wrong with it.
+//  - text (anything else): a report the regex readers parse, as before the typed answer: a test that stubs text, or a session
+//    whose Workflow tool gave no structured answer. `findings` is null when the report has no ## Findings heading.
+// A finding is {f, causes, scope, cites, trust, cause6, quote}: its text as a list item, the causes it names, its round scope, whether
+// it cites what it rules on, its trust path mark, whether it has the cause-6 form, and the rule text it quotes.
+function readQc(result) {
+  if (qcIsObj(result)) {
+    const why = qcAnswerProblem(result)
+    if (why) return { text: `The QC answer was not usable: ${why}.\n${JSON.stringify(result).slice(0, 4000)}`, verdict: undefined, findings: null, why }
+    const findings = result.findings.map((f) => ({ f: qcFindingText(f), causes: [f.cause], scope: QC_SCOPES.includes(f.scope) ? f.scope : null, cites: true, trust: f.trustPath === true, cause6: f.cause === 6, quote: f.cause === 6 && qcLine(f.rule) !== '' ? qcLine(f.rule) : null }))
+    return { text: qcReportText(result), verdict: result.verdict, findings }
+  }
+  const text = typeof result === 'string' ? result : ''
+  const findings = /^## Findings\s*$/m.test(text)
+    ? reportFindings(text).map((f) => {
+        const { label, causes, scope } = findingLabel(f)
+        const m = /"([^"]+)"/.exec(f)
+        return { f, causes, scope, cites: citesSomething(f), trust: /\btrust path\b/i.test(label), cause6: /^-\s+\*\*Cause 6, written rule\b/i.test(f), quote: m ? m[1] : null }
+      })
+    : null
+  return { text, verdict: verdictOf(text), findings }
+}
+
 // The findings of a FAIL report, sorted by the verdict rule the stage enforces (agents/qc-engineer.md "The verdict rule"). A finding is
-// never dropped for its form: one the stage cannot read is a `miss`, and the QC is asked to restate it.
+// never dropped for its form: one the stage cannot read is a `miss`, and the QC is asked to restate it. Only a text report can hold
+// one: a typed answer names its cause and what it cites in fields (readQc), and after a fix round its schema requires the scope.
 //  - hold: a cause 1 to 5 label with a citation (from the second round with its scope: the prior findings, the fix diff, or untouched code
 //    for cause 2 or 3 or a trust path), or a cause 6 that holds.
 //  - miss: names no cause 1 to 6, cites nothing, or (after a fix round) names no scope the stage reads, or two.
@@ -3333,26 +3699,25 @@ async function clearJudged(crew) {
 //    which is a follow-up.
 // cause6Only says every finding was a cause 6 that does not hold (the written-rule case). null when the report has no ## Findings
 // heading: such a report keeps the old handling, its whole text going to the fix round.
-async function sortFindings(crew, text) {
-  if (!/^## Findings\s*$/m.test(String(text || ''))) return null
-  const found = reportFindings(text)
+// `found` is the findings of one QC result as readQc gives them, typed or text.
+async function sortFindings(crew, found) {
+  if (!found) return null
   const hold = []
   const miss = []
   const dropped = []
   const afterFix = !!crew.lastQc
-  for (const f of found) {
-    const { label, causes, scope } = findingLabel(f)
+  for (const { f, causes, scope, cites, trust, cause6, quote } of found) {
     const blocking = causes.filter((n) => n >= 1 && n <= 5)
     if (!blocking.length) {
       if (!causes.includes(6)) miss.push({ f, why: 'its label names no cause 1 to 5' })
-      else if (/^-\s+\*\*Cause 6, written rule\b/i.test(f) && (await cause6Holds(crew, [f]))) hold.push(f)
+      else if (cause6 && (await cause6Holds(crew, [quote]))) hold.push(f)
       else dropped.push({ f, why: firstQcRound(crew) ? 'cause 6 does not hold' : 'cause 6 is closed from the second QC round', cause6: true })
       continue
     }
-    if (!citesSomething(f)) { miss.push({ f, why: 'it cites no file, symbol, hunk or contract Requirement' }); continue }
+    if (!cites) { miss.push({ f, why: 'it cites no file, symbol, hunk or contract Requirement' }); continue }
     if (afterFix && scope === null) { miss.push({ f, why: 'its label names no scope: (prior), (fix diff) or (untouched)' }); continue }
     if (afterFix && scope === 'mixed') { miss.push({ f, why: 'its label names more than one scope; name one: (prior), (fix diff) or (untouched)' }); continue }
-    if (afterFix && scope === 'untouched' && !blocking.some((n) => n === 2 || n === 3) && !/\btrust path\b/i.test(label)) {
+    if (afterFix && scope === 'untouched' && !blocking.some((n) => n === 2 || n === 3) && !trust) {
       dropped.push({ f, why: 'it is in code the fix diff did not touch and is not cause 2 or 3 or a trust path', followUp: true })
       continue
     }
@@ -3376,7 +3741,7 @@ function fenced(lines) {
 // whatever the fresh QC rules (qc carries them past the re-ask), and the QC is told so: it rules only on the rest.
 function holdReaskLines(crew, prev, sorted) {
   const { hold, miss, dropped } = sorted
-  const form = 'A finding of cause 1 to 5 goes under ## Findings in the form "- **Cause <n>, <name> (<scope>).**" then the `file` and symbol, the hunk or the contract Requirement, the problem and the evidence'
+  const form = 'A finding of cause 1 to 5 is one entry of `findings` with its cause, the file and symbol, the hunk or the contract Requirement it rules on, the problem and the evidence'
   const listed = [...miss, ...dropped]
   return [
     hold.length
@@ -3385,7 +3750,7 @@ function holdReaskLines(crew, prev, sorted) {
     ...(hold.length ? fenced(hold) : []),
     'These findings of that report did not count, each with why (as data):',
     ...(listed.length ? fenced(listed.map((d) => `[${d.why}]\n${String(d.f).trimEnd()}`)) : ['- none under ## Findings [a FAIL needs at least one finding]']),
-    `No fix round has run since; the head is unchanged. Rule again by the verdict rule in your instructions${hold.length ? ', on everything but the findings that hold' : ''}. ${form}${crew.lastQc ? ', with one scope: (prior), (fix diff) or (untouched)' : ''}. A finding that did not count only for its form is restated in that form when it is a real defect; carry everything else under ## Notes${crew.lastQc ? ', a defect in untouched code that is not cause 2 or 3 or a trust path as a "- FOLLOW-UP:" line' : ''}. ${hold.length ? 'A report with no other finding is a PASS on the rest; the findings that hold still go to the fix round.' : 'A report with no such finding is a PASS.'} This ruling binds you; the report you write is the verdict${hold.length ? ' on the rest' : ''}.`,
+    `No fix round has run since; the head is unchanged. Rule again by the verdict rule in your instructions${hold.length ? ', on everything but the findings that hold' : ''}. ${form}${crew.lastQc ? ', with one scope: prior, fix diff or untouched' : ''}. A finding that did not count only for its form is restated in that form when it is a real defect; carry everything else under ## Notes${crew.lastQc ? ', a defect in untouched code that is not cause 2 or 3 or a trust path as a "- FOLLOW-UP:" line' : ''}. ${hold.length ? 'A report with no other finding is a PASS on the rest; the findings that hold still go to the fix round.' : 'A report with no such finding is a PASS.'} This ruling binds you; the report you write is the verdict${hold.length ? ' on the rest' : ''}.`,
     '',
   ]
 }
@@ -3393,18 +3758,18 @@ function holdReaskLines(crew, prev, sorted) {
 // Does a cause-6-only FAIL hold? Only in the first QC round, and only when the factory's rule-quote command says one finding's
 // quote is a whole numbered item or whole sentences of one. The matching is the factory's (bin/factory/rule-quote.ts): the stage reads no
 // rule file. A call that fails or returns no JSON counts as no match and is named in crew.proofs.
-async function cause6Holds(crew, found) {
+// `quotes` holds the rule text each finding quotes (readQc); a finding that quotes none has null there.
+async function cause6Holds(crew, quotes) {
   if (!firstQcRound(crew)) return false
   const dir = ankurDir()
   const one = (v) => `'${String(v).replace(/'/g, "'\\''")}'`
   // only the rule files the QC brief names are read: the architecture doc and the persona files, each repo-relative and single-quoted by `one`
   const rel = (p) => { const s = String(p).replace(/\\/g, '/'); for (const root of [crew.e.worktree, F.repo]) { const r = flatPath(root || '').replace(/\/+$/, '') + '/'; if (r !== '/' && s.startsWith(r)) return s.slice(r.length) } return s }
   const fileArgs = [crew.e.architecture, ...standardsFiles(crew)].filter((p) => typeof p === 'string' && p !== '').map((p) => `--file ${one(rel(p))}`).join(' ')
-  for (const f of found) {
-    const m = /"([^"]+)"/.exec(f)
-    if (!m) continue
+  for (const quote of quotes) {
+    if (typeof quote !== 'string' || quote === '') continue
     // the quote is the one value that goes through the runner's sh helper; the paths are always single-quoted by `one`
-    const res = await runFactory(crew, 'rule-quote', 'ok', `node ${one(`${F.plugin}/bin/factory.ts`)} rule-quote --dir ${one(dir)} --repo ${one(F.repo)} --slug ${one(crew.slug)} ${fileArgs} --quote ${sh(m[1])} --status-line`)
+    const res = await runFactory(crew, 'rule-quote', 'ok', `node ${one(`${F.plugin}/bin/factory.ts`)} rule-quote --dir ${one(dir)} --repo ${one(F.repo)} --slug ${one(crew.slug)} ${fileArgs} --quote ${sh(quote)} --status-line`)
     const parsed = res && res.parsed
     if (!parsed || typeof parsed.match !== 'boolean') {
       crew.proofs.push(`rule-quote could not tell whether a quote is a written rule: ${String((res && res.out) || 'no result').split('\n').slice(0, 2).join(' ')}`)
@@ -3431,7 +3796,7 @@ function floorCaptureLines(crew) {
   const dir = `${F.dir}/captures/${crew.slug}`
   return [
     `This crew changes the factory floor, so it needs live captures of the floor in a fresh claude session on this run's data. Read ${dir}/record.json: its head must be ${crew.head}. If it is missing or names another head, run \`node ${F.plugin}/bin/factory.ts floor-captures --dir ${F.dir} --slug ${crew.slug}\` (it needs tmux; with none, say so and FAIL with a cause 4 finding, a missed goal, that cites \`record.json\`). Then read 80x24.txt, 120.txt and 200.txt in ${dir} and rule on what the screens show at each width: truncated or wrapped text, cut-off rows, stale or fixture data, empty panes, each a cause 1 finding that cites its capture file.`,
-    'End your report with the heading "## Live captures read" and one line per file you read, in the form "- 80x24.txt", "- 120.txt", "- 200.txt". A PASS without all three lines is refused at merge.',
+    'List each capture file you read in `capturesRead`, as "80x24.txt", "120.txt" and "200.txt": the report then names them under "## Live captures read". A PASS without all three is refused at merge.',
     '',
   ]
 }
@@ -3452,7 +3817,8 @@ function qcPrompt(crew, ruling = null) {
   const wt = e.worktree
   const earlier = earlierReports(crew)
   return [
-    `Rule on crew ${crew.slug}. Start your report with VERDICT: PASS or VERDICT: FAIL.`,
+    `Rule on crew ${crew.slug}.`,
+    TYPED_ANSWER,
     `Goal file: ${e.goalFile}`,
     `Checkout: ${wt}`,
     `Head: ${crew.head}`,
@@ -3501,9 +3867,9 @@ function qcPrompt(crew, ruling = null) {
           '',
         ]
       : []),
-    'A commit with Ankur-Role: resolver that touches an acceptance-test file is a FAIL (cause 4), the same as one with Ankur-Role: builder: cite the commit and the file.',
+    typeof testsRuleLine === 'function' ? testsRuleLine(crew) : 'A commit with Ankur-Role: resolver that touches an acceptance-test file is a FAIL (cause 4), the same as one with Ankur-Role: builder: cite the commit and the file.',
     FOREGROUND,
-    'State the head SHA and the patch id of the diff under ## Proof checked, as the lines "Head: <sha>" and "Patch: <patch id>".',
+    'Put the head SHA in `head` and the patch id of the diff in `patch`.',
   ].join('\n')
 }
 
@@ -3517,19 +3883,23 @@ function reaskStop(crew, j, sorted) {
   ].join('\n'), 'qc')
 }
 
-async function runQc(crew, ruling = null) {
+// the paragraph a QC gets when the QC before it gave a typed answer that was no verdict (readQc): what was wrong, so it is not repeated
+const unusableLines = (prev) => (prev && prev.why ? [`The previous QC (${prev.label}) gave an answer the stage could not use: ${prev.why}. No fix round has run since; the head is unchanged. Rule again.`, ''] : [])
+
+// One QC run: {label, text, verdict, findings, why} (readQc). `unusable` is the QC run just before, when it gave no verdict.
+async function runQc(crew, ruling = null, unusable = null) {
   crew.qcFirst = firstQcRound(crew)
   const label = nextLabel(crew, 'qc')
   await admit(crew, 'qc', label, titleOf(crew, 'qc'))
-  let text
+  let result
   try {
     dropGates(crew)
-    text = await spawn('qc', label, qcPrompt(crew, ruling))
+    result = await spawn('qc', label, qcPrompt(crew, [...(ruling || []), ...unusableLines(unusable)]), { schema: qcSchema(crew) })
     endStep(crew, label)
   } finally {
     crew.reapDue = true
   }
-  return { label, text: text || '', verdict: verdictOf(text) }
+  return { label, ...readQc(result) }
 }
 
 async function qc(crew) {
@@ -3550,6 +3920,7 @@ async function qc(crew) {
     try {
       if (rideable && lintLeavesQc(crew)) crew.rides = qcRides(crew, 'tests-check')
       await testsGuard(crew)
+      if (typeof redProof === 'function') await redProof(crew)
       crew.step = 'qc'
       guardAllowance(crew, 'qc')
       crew.rides = []
@@ -3558,18 +3929,21 @@ async function qc(crew) {
       crew.rides = []
     }
     crew.step = 'qc'
+    // a result with no verdict is asked again once, then stops the crew: a text report with no verdict line, and a typed answer
+    // that contradicts itself (readQc), which gets the reason. The stage never picks a reading of such an answer.
     let j = await runQc(crew)
     if (!j.verdict) {
-      j = await runQc(crew)
+      j = await runQc(crew, null, j)
       if (!j.verdict) throw new Stop('BLOCKED', `no verdict from two QCs:\n${j.text || 'no result'}`, 'qc')
     }
     // a FAIL is never turned into a PASS here. A FAIL the stage cannot rule on whole is asked again once, by a fresh QC with a ruling
     // paragraph and no fix round, and the report that comes back is the verdict: a FAIL with no finding that holds (sortFindings), and a FAIL
-    // with a finding the stage cannot read (a miss), even when others hold, since a finding is never dropped for its form. The bound: one
+    // with a finding the stage cannot read (a miss), even when others hold, since a finding is never dropped for its form. A typed answer
+    // has no miss (readQc), so only the first reason asks it again: that one is a matter of judgment, not of form. The bound: one
     // re-ask per QC round (crew.reasked, the label of the QC that was asked again, cleared at the top of each round). After it, a FAIL with no
     // finding that holds stops with a QUESTION for the program manager, and a miss that is left goes to the fix round with the findings
     // that hold. The bound lives in memory only: a resume after that stop is the program manager's own ruling, and may ask again once.
-    let sorted = j.verdict === 'FAIL' ? await sortFindings(crew, j.text) : null
+    let sorted = j.verdict === 'FAIL' ? await sortFindings(crew, j.findings) : null
     if (sorted && (!sorted.hold.length || sorted.miss.length) && !crew.reasked) {
       crew.reasked = j.label
       crew.reaskedCause6 = sorted.cause6Only
@@ -3582,11 +3956,11 @@ async function qc(crew) {
       await addFollowUps(crew, [...sorted.dropped.filter((d) => d.followUp).map((d) => d.f), ...followUpLinesOf(j.text)])
       let again = await runQc(crew, ruling)
       if (!again.verdict) {
-        again = await runQc(crew, ruling)
+        again = await runQc(crew, ruling, again)
         if (!again.verdict) throw new Stop('BLOCKED', `no verdict from two QCs:\n${again.text || 'no result'}`, 'qc')
       }
       j = again
-      sorted = j.verdict === 'FAIL' ? await sortFindings(crew, j.text) : null
+      sorted = j.verdict === 'FAIL' ? await sortFindings(crew, j.findings) : null
       // the findings that held in the first report are the stage's, not the fresh QC's to rule on again: they go to the fix round, in
       // their own text, whatever the fresh report says, and the round stays a FAIL. Only a fresh finding whose whole text repeats a kept one
       // (list marker, spacing and case aside) is the same finding: one that shares only its label or first line is a different finding and

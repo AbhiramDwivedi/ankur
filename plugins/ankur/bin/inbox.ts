@@ -1352,6 +1352,24 @@ function listItems(f: Flags): Obj {
 
 // The surviving codes of open items, from the escalate sidecars of every session dir under <common>/ankur/. A code alone lifts nothing:
 // a resolve still needs the typed line.
+/** The open items of the session `dir` names, each with the two lines the client types to answer it. */
+export function waitingItems(repo: string, dir: string): Obj[] {
+  const session = sessionOf(dir)
+  const out: Obj[] = []
+  for (const [id, it] of verifiedItems(repo)) {
+    if (it.resolve !== null || it.open.session !== session) continue
+    let code = '<code>'
+    try {
+      const j = JSON.parse(readFileSync(codeFile(flat(dir), id), 'utf8'))
+      if (typeof j?.code === 'string' && codeHashOf(id, j.code) === it.open.codeHash) code = j.code
+    } catch {
+      // the line then names the code the client was shown when the item was opened
+    }
+    out.push({ id, kind: it.open.kind, title: it.open.title, blocking: it.held.size > 0, approve: `/ankur:inbox approve ${id} ${code}${it.open.kind === 'budget' ? ' raise <usd>' : ''}`, reject: `/ankur:inbox reject ${id} ${code}` })
+  }
+  return out
+}
+
 function recoverCodes(repo: string): Obj {
   const items = verifiedItems(repo)
   const root = path.posix.dirname(sharedDir(repo))

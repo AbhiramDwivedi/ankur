@@ -12,11 +12,13 @@ import { profilesOf } from '../worktypes.ts'
 import { parsePlan, planVerdict, unbannered } from '../../hooks/register.ts'
 import { goalOf, RUN_GOAL } from '../../hooks/intake.ts'
 import { acceptanceCommand, contractOf, goalSections, qcJudges } from './goal-file.ts'
-import { guardedOf, isTestPath, mergeIn, operationInProgress, ownsOutside } from './crew.ts'
+import { guardedOf, isTestPath, openEngineRecord, operationInProgress, ownsOutside, syncTarget } from './crew.ts'
 import { clearJudged, CREW_STATE, followUpsOf, judgedOf, learnedOf, readQuiet, setCrewState } from './decisions.ts'
+import { overrideWarning, requireGatesLive } from './hooks-live.ts'
 import { redRecord } from './finish.ts'
 import { escalate, resolveByRef, verifiedItems } from '../inbox.ts'
 import { approvedCosts } from '../guard.ts'
+import { qcReportText } from '../qc-report.ts'
 import { buildPersonas } from './personas.ts'
 import { admission, heldOnBusy } from './admit.ts'
 import { excludeScratch } from './retire.ts'
@@ -29,6 +31,8 @@ import { appendDecision, appendEvent } from './log.ts'
 import { resolveCrewRepo, workspaceSessionOf, workspaceSessionRefusal } from './crew-repo.ts'
 import { crewScriptFor, modelsOf, roleDefaults, rolesWithTypes, scriptPathAuto } from './roles.ts'
 import { loadWarned, memberWarnings, roleWarnings, saveWarned, stressWarnings, useSessionStart } from './warnings.ts'
+import { packageTestOf, runnerOf } from '../testmap.ts'
+import type { TestsConfig } from '../testmap.ts'
 
 // ==== start ====
 
@@ -204,7 +208,7 @@ export function uxRulingSpendOf(dir: string, slug: string): number | null {
 }
 
 // A crew entry for stage.js; `resume`, `tasks`, `done`, `answers` and `prior` are the restart facts (fresh start: null and empty).
-// prior: [{at, branch}], an earlier member branch per task whose commits the crew branch lacks (priorBranches).
+// prior: [{at, branch, role?}], an earlier member branch per task whose commits the crew branch lacks (priorBranches).
 // Per role, the larger next-free label number of two maps.
 function mergeLabelFrom(a: Record<string, number>, b: Record<string, number>): Record<string, number> {
   const out = { ...a }
@@ -221,7 +225,7 @@ function labelsOfRuns(runs: WfRun[], slug: string): Record<string, number> {
   }
   return out
 }
-function crewEntry(c: StartCtx, crew: Obj, wt: string, extra: { resume: string | null; tasks?: unknown[]; done?: string[]; answers?: unknown[]; prior?: { at: string; branch: string }[]; runLabels?: Record<string, number>; checkout?: boolean }): Obj {
+function crewEntry(c: StartCtx, crew: Obj, wt: string, extra: { resume: string | null; tasks?: unknown[]; done?: string[]; answers?: unknown[]; prior?: { at: string; branch: string; role?: string }[]; runLabels?: Record<string, number>; checkout?: boolean }): Obj {
   const slug = String(crew.slug)
   const goalFile = `${c.dir}/goals/${slug}.md`
   const sections = goalSections(existsSync(goalFile) ? readFileSync(goalFile, 'utf8') : '')
@@ -248,7 +252,7 @@ function crewEntry(c: StartCtx, crew: Obj, wt: string, extra: { resume: string |
   return {
     slug, stage: crew.stage, goalFile, owns: crew.owns ?? [], ...(typeof crew.workType === 'string' ? { workType: crew.workType } : {}),
     ...(atInGoal ? {} : { acceptanceTest: crew.acceptanceTest ?? '' }),
-    guarded: guardedOf({ dir: c.dir, slug, wt, target: c.settings.target }).tests,
+    guarded: guardedOf({ dir: c.dir, slug, wt, target: c.settings.target, repo: c.repo }).tests,
     ownTests: (Array.isArray(crew.owns) ? crew.owns : []).filter((g: unknown): g is string => typeof g === 'string' && isTestPath(g)),
     highImpact: (sections['High-impact paths'] ?? '').split('\n').map((l) => l.replace(/^\s*[-*]\s*/, '').replace(/`/g, '').trim()).filter((l) => l !== '' && !/^none\.?$/i.test(l)),
     stressTest: /^(yes|true)\b/i.test(sections['Stress test'] ?? '') || profile?.stressTest === true, ...(has('Approved scope') ? {} : { scope: '' }), worktree: wt, branch: crewBranchOf(c.repo, slug),
@@ -286,8 +290,14 @@ function withoutDraftFiles(personas: Obj): Obj {
 function draftQuestions(c: StartCtx, personas: Obj, entries: Obj[]): string[] {
   const out: string[] = []
   const session = path.posix.basename(flat(c.dir).replace(/\/+$/, ''))
+  // with no one there to answer, a draft is a line in the run's report and never a request the client has to clear afterwards
+  const unattended = existsSync(`${c.dir}/unattended.json`)
   for (const [name, p] of Object.entries(personas)) {
     if (!isObj(p) || p.draft !== true) continue
+    if (unattended) {
+      out.push(`persona draft ${name} (${flat(String(p.file))}): unattended run, so no install request was opened; its tasks run as general-purpose with the draft inlined. Name it once in the report`)
+      continue
+    }
     const ref = `persona:${name}`
     try {
       const wrote = statSync(String(p.file)).mtimeMs
@@ -312,9 +322,17 @@ function staticConfigured(repo: string): boolean {
   const v = configOf(repo).staticChecks
   return v !== undefined && !(Array.isArray(v) && v.length === 0)
 }
+// The command that runs the project's test files given as arguments, as the stage arg `testRunner`: the one the green check itself
+// uses (runnerOf: targetedTests.runner, else `node --test` when package.json's test script uses it). The key is absent when the
+// project names none, and the member and planner briefs then name no tool.
+function testRunnerArg(repo: string): Obj {
+  const t = configOf(repo).targetedTests
+  const runner = runnerOf(isObj(t) ? (t as TestsConfig) : {}, packageTestOf(repo))
+  return runner === null ? {} : { testRunner: runner }
+}
 // The stage args that come from the repo a crew works in: the run's own repo, or a crew repo of the workspace.
 function repoArgsOf(repo: string, dir: string, target: string, personas: Obj): Obj {
-  return { repo, target, uxAllowance: intOr(configOf(repo).uxAllowance, 1, 0), personas: withoutDraftFiles(personas), ...docKeysOf(repo), ...knowledgeArgsOf(repo, true), staticChecks: staticConfigured(repo) }
+  return { repo, target, uxAllowance: intOr(configOf(repo).uxAllowance, 1, 0), personas: withoutDraftFiles(personas), ...docKeysOf(repo), ...knowledgeArgsOf(repo, true), staticChecks: staticConfigured(repo), ...testRunnerArg(repo) }
 }
 // The stage args of crew entry `e` alone: a crew in another repo takes that repo's args (repoArgsOf), so its Workflow runs there.
 function crewOnlyArgs(ankur: Obj, e: Obj): Obj {
@@ -473,22 +491,28 @@ function memberTaskOf(a: RunAgent, slug: string): string | undefined {
 // `done`, the branch of its newest result when that result is not DONE (QUESTION, BLOCKED, PROPOSAL or CHECKPOINT), the branch has
 // commits of its own, and the crew branch holds neither the branch nor a patch-id match of every commit on it. A resumed member
 // forks from the session checkout, not from that branch, so without the merge those commits are lost.
-function priorBranches(runs: WfRun[], slug: string, wt: string, target: string, done: string[]): { at: string; branch: string }[] {
+function priorBranches(runs: WfRun[], slug: string, wt: string, target: string, done: string[]): { at: string; branch: string; role?: string }[] {
   const crewBranch = path.basename(wt)
   const { ownCommits, picked } = memberGit(slug, wt, target)
   const newest = new Map<string, Obj>()
+  // the role the engine started that member with, from its label: the stage hands it to integrate
+  const roleOf = new Map<string, string>()
   for (const a of runs.flatMap((r) => r.agents)) {
     const name = memberTaskOf(a, slug)
-    if (name !== undefined && isObj(a.result)) newest.set(name, a.result)
+    if (name !== undefined && isObj(a.result)) {
+      newest.set(name, a.result)
+      roleOf.set(name, parseLabel(a.label)?.role ?? '')
+    }
   }
-  const out: { at: string; branch: string }[] = []
+  const out: { at: string; branch: string; role?: string }[] = []
   for (const [at, r] of newest) {
     const branch = r.branch
     if (done.includes(at) || r.marker === 'DONE' || typeof branch !== 'string' || branch === '' || branch === crewBranch) continue
     if (run(wt, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).status !== 0) continue
     if (ownCommits(branch) === 0) continue
     if (run(wt, ['merge-base', '--is-ancestor', branch, crewBranch]).status === 0 || picked(branch)) continue
-    out.push({ at, branch })
+    const role = roleOf.get(at) ?? ''
+    out.push({ at, branch, ...(['tester', 'builder', 'writer'].includes(role) ? { role } : {}) })
   }
   return out
 }
@@ -636,7 +660,7 @@ function cmdStartResume(f: Flags, home: StartCtx, slug: string, kind: string): O
     const pending = operationInProgress(wt)
     if (pending !== undefined) syncConflicts = run(wt, ['diff', '--name-only', '--diff-filter=U']).out.split('\n').filter(Boolean)
     else try {
-      mergeIn(wt, [c.settings.target])
+      syncTarget({ dir: c.dir, repo: c.repo, slug, wt, target: c.settings.target })
     } catch (e) {
       if (!(e instanceof CliError) || e.code !== 1 || !Array.isArray(e.body.conflicts)) throw e
       syncConflicts = e.body.conflicts as string[]
@@ -719,7 +743,8 @@ export function judgedFor(dir: string, slug: string, wt: string, runs: WfRun[]):
         const a = run.agents[k] as RunAgent
         if (a.label !== label || !a.hasResult) continue
         const r = a.result
-        const t = typeof r === 'string' ? r : isObj(r) && typeof r.report === 'string' ? r.report : undefined
+        // a QC's typed answer has no text of its own: it is rendered here as the record step files it (qc-report.ts)
+        const t = typeof r === 'string' ? r : parseLabel(label)?.role === 'qc' ? qcReportText(r) : isObj(r) && typeof r.report === 'string' ? r.report : undefined
         if (t !== undefined && t.trim() !== '') return t.slice(0, JUDGED_TEXT_MAX)
       }
     }
@@ -815,7 +840,16 @@ function saveAnswers(dir: string, slug: string, used: Answer[], runs: WfRun[]): 
   writeJsonAtomic(ANSWERS_FILE(dir, slug), rows)
 }
 
+// start, in every form (a stage, one crew, a resume): first the gates-live check (hooks-live.ts), which refuses inside a Claude
+// Code session whose hooks are not live and changes nothing outside one; then the start itself. A start the client's override
+// let through says so first among its warnings.
 export function cmdStart(f: Flags): Obj {
+  const gates = requireGatesLive(path.resolve(startDirOf(f)), 'start')
+  const out = startCrews(f)
+  if (gates.overridden && Array.isArray(out.warnings)) out.warnings = [overrideWarning(gates), ...out.warnings]
+  return out
+}
+function startCrews(f: Flags): Obj {
   if (f['withdraw-answers'] !== undefined && (f['withdraw-answers'] !== true || str(f, 'answers') === undefined)) throw usage('start --withdraw-answers is a flag that needs --answers F (with --resume answers)')
   const dir = path.resolve(startDirOf(f))
   const repo = path.resolve(repoOf(f))
@@ -997,6 +1031,8 @@ export function cmdStart(f: Flags): Obj {
     slots--
     // a fresh start of the crew keeps nothing an older run of the same slug judged
     clearJudged(ctx.dir, String(crew.slug))
+    // the engine owns this crew from here: its role record begins at the crew's base, before any member runs
+    openEngineRecord(ctx.dir, slug, baseOf(wt, cc.settings.target))
     entries.push(crewEntry(cc, crew, wt, { resume: null, checkout: where.cross || wsSession !== undefined }))
   }
   // Running workflow crews that were already running before this call. --transcript T names the runs root (its parent); without it nothing can be read.

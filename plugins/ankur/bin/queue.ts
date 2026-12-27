@@ -7,13 +7,17 @@ import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs'
 import path from 'node:path'
 import { budgetVerdict } from './cost.ts'
-import { escalate } from './inbox.ts'
-import { runConfigOf, flat, git, isObj, listOf, need, readJson, readText, refuse, sharedDir, str, usage } from './core.ts'
+import { escalate, waitingItems } from './inbox.ts'
+import { runConfigOf, flat, git, isObj, listOf, need, readJson, readText, refuse, runDirOf, sharedDir, str, usage } from './core.ts'
 import { createExclusive, withLock, writeJsonAtomic } from './lock.ts'
 import { readEnv } from './names.ts'
 import { runFinished } from './run-end.ts'
 import { transcriptsOf } from './transcripts.ts'
 import { NO_REPO, sessionPickRepo } from './factory/crew-repo.ts'
+import { sweepLeftovers } from './factory/leftovers.ts'
+import type { SweepSys } from './factory/leftovers.ts'
+import { openSessionCommand } from './factory/open-session.ts'
+import { ownerSession, sessionGone, sessionState } from './factory/session-state.ts'
 import type { Flags, Obj } from './core.ts'
 
 const STATES = ['new', 'claimed', 'running', 'triage', 'done', 'dropped']
@@ -265,6 +269,35 @@ function ownerIdle(sid: string, now: number, ttl: number): boolean {
   return true
 }
 
+// Cleans up after sessions that are gone (factory/leftovers.ts) and gives back the queue item each was working on when it stopped: one
+// it had only claimed, or one still `running` with the unattended flag on. A `running` item whose session cleared its flag waits for the
+// client's word on a crew, so it stays with that session until its claim goes stale.
+export function recoverDead(repo: string, dir: string | undefined, over: SweepSys = {}): Obj {
+  const out = sweepLeftovers(repo, dir, over)
+  const state = over.state ?? ((sid: string) => sessionState(sid))
+  const cleared = (Array.isArray(out.clearedUnattended) ? out.clearedUnattended : []) as Obj[]
+  const freed: Obj[] = []
+  lockQueue(repo, () => {
+    for (const it of allItems(repo)) {
+      const sid = String(it.session ?? '')
+      if (it.state !== 'claimed' && it.state !== 'running') continue
+      const flag = cleared.find((c) => c.item === it.id || path.basename(String(c.dir)) === sid)
+      if (sid === '' || !(flag !== undefined || (it.state === 'claimed' && sessionGone(state(sid))))) continue
+      freed.push({ id: it.id, title: it.title, was: it.state, session: sid, dir: `${runDirOf(repo)}/${sid}` })
+      it.history = [...(Array.isArray(it.history) ? it.history : []), { ts: new Date().toISOString(), from: it.state, to: 'new', by: 'session-gone' }]
+      it.state = 'new'
+      it.session = null
+      it.claimedAt = null
+      writeJsonAtomic(itemPath(repo, it.id), it)
+    }
+  })
+  return { ...out, ...(freed.length > 0 ? { freedItems: freed } : {}) }
+}
+
+function sweep(f: Flags): Obj {
+  return { ok: true, ...recoverDead(repoOf(f), dirOf(f, false)) }
+}
+
 function queueNext(f: Flags): Obj {
   const repo = repoOf(f)
   const dir = dirOf(f, true) as string
@@ -379,9 +412,16 @@ function unattended(f: Flags): Obj {
   if (on === off) throw usage('unattended needs exactly one of --on, --off')
   const file = `${dir}/unattended.json`
   if (on) {
-    writeJsonAtomic(file, { since: new Date().toISOString(), item: null })
+    // what an earlier session left behind goes first; a failure there never stops this run, and is said
+    let recovered: Obj = {}
+    try {
+      recovered = recoverDead(repoOf(f), dir)
+    } catch (e) {
+      recovered = { recoverError: (e instanceof Error ? e.message : String(e)).slice(0, 200) }
+    }
+    writeJsonAtomic(file, { since: new Date().toISOString(), item: null, session: ownerSession(dir) })
     appendEvent(dir, { event: 'unattended', crew: 'main', on: true, item: null })
-    return { on: true, item: null }
+    return { on: true, item: null, ...(Object.keys(recovered).length > 0 ? { recovered } : {}) }
   }
   let item: string | null = null
   if (existsSync(file)) {
@@ -394,7 +434,18 @@ function unattended(f: Flags): Obj {
     unlinkSync(file)
   }
   appendEvent(dir, { event: 'unattended', crew: 'main', on: false, item })
-  return { on: false, item }
+  return { on: false, item, ...waitingFor(f, dir) }
+}
+
+// The items this session's run left for the client, and the command that opens a session to answer them in: a headless run ends with no
+// session left to type into. The codes are the ones each item was opened with, read back from the session's own files.
+function waitingFor(f: Flags, dir: string): Obj {
+  try {
+    const waiting = waitingItems(repoOf(f), dir)
+    return waiting.length === 0 ? {} : { waiting, openSession: openSessionCommand(repoOf(f)) }
+  } catch {
+    return {} // the flag is off either way
+  }
 }
 
 export const QUEUE_COMMANDS: Record<string, (f: Flags) => Obj> = {
@@ -403,4 +454,5 @@ export const QUEUE_COMMANDS: Record<string, (f: Flags) => Obj> = {
   'queue-next': queueNext,
   'queue-set': queueSet,
   unattended,
+  sweep,
 }

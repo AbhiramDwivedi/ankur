@@ -261,7 +261,7 @@ export function cmdPersonaInstall(f: Flags): Obj {
   if (written.length > 0) {
     gitOrFail(repo, ['add', '--', ...written])
     if (run(repo, ['diff', '--cached', '--quiet', '--', ...written]).status !== 0) {
-      gitOrFail(repo, ['commit', '-q', '-m', `chore(agents): add personas ${installed.join(', ')}`, '--', ...written])
+      gitOrFail(repo, ['commit', '-q', '-m', `chore(agents): add personas ${installed.join(', ')}`, '-m', 'Ankur-Housekeeping: true', '--', ...written])
       commit = gitOrFail(repo, ['rev-parse', 'HEAD'])
     }
   }

@@ -2,22 +2,29 @@
 // from bin/factory.ts (0.31.0 item 5). Never imports factory.ts, whose top-level await would make an import cycle.
 import { spawn, spawnSync } from 'node:child_process'
 import path from 'node:path'
-import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { configOf, declares, flat, isObj, need, packageName, refuse, usage } from '../core.ts'
+import { configOf, declares, flat, isObj, need, packageName, refuse, str, usage } from '../core.ts'
 import type { Flags, Obj } from '../core.ts'
 import { selectForCheckout, stripBlanketSuite } from '../testmap.ts'
 import type { Selection, TestsConfig } from '../testmap.ts'
 import { releaseHeavySlot } from '../../resources/index.ts'
 import type { Catalog } from '../../retro/catalog.ts'
-import { isTestPath } from './crew.ts'
+import { isTestPath, proofTests, RED_PROOF_FILE } from './crew.ts'
+import { crewRepoOf } from './crew-repo.ts'
+import { appendDecision } from './log.ts'
+import { releaseSlot, runWorktreeSetup, setupFailure } from '../worktree-setup.ts'
+import { capEnv, capNote } from './workers.ts'
+import type { Cap } from './workers.ts'
+import { dropWorktree } from './worktree-remove.ts'
+import { ownerSession } from './session-state.ts'
 import { acceptanceCommand } from './goal-file.ts'
 import { acquireSlot, heavyWaitMs, limitNote, recordHeavyTime, runMsOf, slotsAt } from './slot.ts'
 import { retro } from './retro-mods.ts'
 import { isPlainNodeTestStep, rerunFailedFiles } from './flake.ts'
-import { baseOf, dirOf, gitOrFail, PLUGIN, repoOf, run } from './cli.ts'
+import { baseOf, crewWorktree, dirOf, gitOrFail, PLUGIN, repoOf, run } from './cli.ts'
 import { loadPlan } from './plan-file.ts'
-import { settingsFor } from './settings.ts'
+import { settingsFor, settingsOf } from './settings.ts'
 
 // Environment failures: output lines that say the host, not the code, failed, so no
 // fix builder can clear them. Kept short and literal on purpose: a miss only costs the fix ladder, a false hit stops a crew.
@@ -154,7 +161,7 @@ export const MKTEMP_PREFIX =
 // Runs `bash -c command` in cwd with stdout and stderr to one file; returns the exit and the text.
 // group (a direct full-suite check, which holds the heavy slot itself): the suite runs as its own process group, recorded in
 // resources/groups with heavyPid = this process, so the `until` takeover (stopHolder in resources/index.ts) stops it with the owner.
-export function bashRun(cwd: string, command: string, group?: { dir: string; label: string; slug: string }, platform: string = process.platform): { exit: number; text: string; signal?: string } {
+export function bashRun(cwd: string, command: string, group?: { dir: string; label: string; slug: string }, platform: string = process.platform): { exit: number; text: string; signal?: string; cap?: Cap } {
   const scratch = mkdtempSync(`${tmpdir()}/factory-check-`)
   try {
     const fd = openSync(`${scratch}/out.txt`, 'w')
@@ -165,10 +172,14 @@ export function bashRun(cwd: string, command: string, group?: { dir: string; lab
     // under `factory heavy` the wrapper's own group already holds the suite and stops it on the run limit
     const rec = group !== undefined && platform !== 'win32' && !process.env.ANKUR_HEAVY_JOB ? group : undefined
     const gdir = rec ? `${rec.dir}/resources/groups` : ''
-    const body = rec ? JSON.stringify({ heavyPid: process.pid, direct: true, label: rec.label, slug: rec.slug, since: Date.now() }).slice(1, -1) : ''
+    const body = rec ? JSON.stringify({ heavyPid: process.pid, session: ownerSession(rec.dir), direct: true, label: rec.label, slug: rec.slug, since: Date.now() }).slice(1, -1) : ''
     const q = (v: string): string => `'${v.replace(/'/g, `'\\''`)}'`
     const record = rec ? `mkdir -p ${q(gdir)}; printf '{"pgid":%s,%s}' "$$" ${q(body)} > ${q(gdir)}/"$$".json; ` : ''
-    const r = spawnSync('bash', ['-c', record + MKTEMP_PREFIX + command], { cwd, env, stdio: ['ignore', fd, fd], ...(rec ? { detached: true } : {}) })
+    const capped = capEnv(cwd, env)
+    // node's own runner reads no variable, so its limit goes on the command
+    const plainNode = /^node --test(?=\s)/
+    const line = capped !== undefined && plainNode.test(command) && !command.includes('--test-concurrency') ? command.replace(plainNode, `node --test --test-concurrency=${capped.cap.workers}`) : command
+    const r = spawnSync('bash', ['-c', record + MKTEMP_PREFIX + line], { cwd, env: { ...env, ...capped?.env }, stdio: ['ignore', fd, fd], ...(rec ? { detached: true } : {}) })
     closeSync(fd)
     if (rec && r.pid) {
       let alive = false
@@ -182,7 +193,7 @@ export function bashRun(cwd: string, command: string, group?: { dir: string; lab
       if (!alive) rmSync(`${gdir}/${r.pid}.json`, { force: true })
     }
     if (r.error) throw usage(`cannot run bash in ${cwd}: ${r.error.message}`)
-    return { exit: r.status ?? 1, text: readFileSync(`${scratch}/out.txt`, 'utf8'), ...(r.signal ? { signal: r.signal } : {}) }
+    return { exit: r.status ?? 1, text: readFileSync(`${scratch}/out.txt`, 'utf8'), ...(capped === undefined ? {} : { cap: capped.cap }), ...(r.signal ? { signal: r.signal } : {}) }
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
@@ -204,6 +215,8 @@ function onlyFiles(f: Flags, cwd: string): string[] {
   if (!files.every((n) => existsSync(path.resolve(cwd, n)))) return []
   return files
 }
+
+const capLine = (c: Cap | undefined): string => (c === undefined ? '' : `[ankur] ${capNote(c)}\n`)
 
 function checkTests(f: Flags, dir: string, slug: string, cwd: string): { exit: number; text: string; tests: Obj; slot?: Obj } {
   // 0.36.0 (F-20): --only <file,file> re-runs just those test files, the ones the last green check failed on. It is never a green
@@ -242,14 +255,15 @@ function checkTests(f: Flags, dir: string, slug: string, cwd: string): { exit: n
     let text = ''
     for (const c of sel.commands) {
       const r = bashRun(cwd, c)
-      text += `\n$ ${c}\n${r.text}`
+      text += `\n$ ${c}\n${capLine(r.cap)}${r.text}`
+      if (r.cap !== undefined) tests.workerCap = r.cap
       if (r.exit !== 0 && exit === 0) exit = r.exit
     }
     return { exit, text, tests }
   }
   if (sel.full === undefined) return { exit: 0, text: '\nno full-suite command is known (set targetedTests.full)\n', tests: { ...tests, why: [...sel.why, 'no full-suite command is known (set targetedTests.full)'] } }
   const r = suiteRun(f, dir, slug, cwd, sel.full)
-  return r.slot !== undefined ? { exit: 1, text: '', tests, slot: r.slot } : { exit: r.exit, text: `\n$ ${sel.full}\n${r.text}`, tests }
+  return r.slot !== undefined ? { exit: 1, text: '', tests, slot: r.slot } : { exit: r.exit, text: `\n$ ${sel.full}\n${capLine(r.cap)}${r.text}`, tests: r.cap === undefined ? tests : { ...tests, workerCap: r.cap } }
 }
 
 // 0.33.0 item 1a: the head of the crew's last passed green check. A record counts only when it carries `expect: 'green'` and exited 0,
@@ -281,14 +295,14 @@ function lastGreenHead(dir: string, slug: string, cwd: string): { head?: string;
 
 // A full-suite run inside the heavy slot (0.31.0 item 2): takes the slot for exactly its own run, then records its time for
 // slotWaitMs. A slot not free within heavyWaitMs comes back as `slot: {ran: false}` and nothing runs.
-function suiteRun(f: Flags, dir: string, slug: string, cwd: string, command: string): { exit: number; text: string; slot?: Obj } {
+function suiteRun(f: Flags, dir: string, slug: string, cwd: string, command: string): { exit: number; text: string; slot?: Obj; cap?: Cap } {
   const limit = heavyWaitMs(f, process.env, dir)
   const label = `${slug}-check`
   const a = acquireSlot(dir, { label, slug }, slotsAt(cwd), limit)
   if (a.token === null) return { exit: 1, text: '', slot: { ran: false, waitedMs: a.waitedMs, waitLimitMs: limit, why: `waited ${a.waitedMs} ms (limit ${limit} ms) for the heavy slot and free memory` } }
   const t1 = Date.now()
   const runMs = runMsOf(dir)
-  let r: { exit: number; text: string; signal?: string }
+  let r: { exit: number; text: string; signal?: string; cap?: Cap }
   try {
     // the first run, the one re-run and any step after it all run before the slot is released, under the same limit and group
     r = suiteSteps(dir, slug, cwd, label, command)
@@ -324,7 +338,7 @@ function chainSteps(cwd: string, command: string): string[] | undefined {
 
 // The suite inside the slot. An eligible suite (chainSteps) runs step by step and stops at the first failing step, as `&&` does; that
 // step gets the one re-run and the later steps still run when it passes. Any other suite runs as one command with no re-run.
-function suiteSteps(dir: string, slug: string, cwd: string, label: string, command: string): { exit: number; text: string; signal?: string } {
+function suiteSteps(dir: string, slug: string, cwd: string, label: string, command: string): { exit: number; text: string; signal?: string; cap?: Cap } {
   const opts = { dir, label, slug }
   const steps = chainSteps(cwd, command)
   if (steps === undefined) return bashRun(cwd, command, opts)
@@ -492,6 +506,127 @@ export function cmdCheck(f: Flags): Obj {
   return body
 }
 
+
+// `red-proof --dir D --repo R --slug S`: proves the crew's tests fail without the crew's build. The start-of-crew red
+// check runs before any test exists, so a missing file satisfies it; this one runs on the finished tests. It makes a scratch
+// worktree beside the crew's (`<crew worktree>--red-proof`, detached at the merge base with the target), puts the crew head's test
+// files into it (proofTests in crew.ts: the files that are tests by name or by testGlobs, the files a tester's merge landed, and
+// the files the acceptance command names), prepares it as a crew worktree is prepared (the repo's worktree setup, then
+// installMissingDeps) and runs the acceptance command there. Proved means the command fails, on the code and not on the
+// environment (envVerdict), with every file it names present. The crew worktree is never touched. The record goes to
+// D/crews/<slug>/red-proof.json with the fingerprint of the tests it ran, and the scratch worktree is removed whatever the result.
+// `--accept <reason>` records the program manager's ruling that the crew's tests stand as they are, and logs it as a decision.
+// The stage runs it through `factory heavy`, so it holds the heavy slot and the run limit applies.
+export function cmdRedProof(f: Flags): Obj {
+  const dir = dirOf(f)
+  const slug = need(f, 'slug')
+  const crew = loadPlan(dir).crews.find((c: Obj) => isObj(c) && c.slug === slug)
+  if (crew === undefined) throw usage(`no crew ${slug} in the plan`)
+  const repo = crewRepoOf(dir, repoOf(f), slug).repo
+  const wt = crewWorktree(repo, slug)
+  if (!existsSync(wt)) throw usage(`no crew worktree for ${slug} at ${wt}`)
+  const record = RED_PROOF_FILE(dir, slug)
+  mkdirSync(path.dirname(record), { recursive: true })
+  const head = gitOrFail(wt, ['rev-parse', 'HEAD'])
+  const accept = str(f, 'accept')
+  if (accept !== undefined) {
+    if (accept.trim() === '') throw usage('--accept needs the reason')
+    // the ruling is on the tests and the command the crew has now: the record carries both, and a change to either ends it
+    const now = acceptanceFor(dir, slug, crew)
+    const fp = proofTests({ dir, repo, slug, wt, target: settingsOf(repo, dir).target }, now.command).fingerprint
+    writeFileSync(record, JSON.stringify({ waived: true, reason: accept.trim(), fingerprint: fp, acceptanceTest: now.acceptanceTest, command: now.command, head, at: new Date().toISOString() }) + '\n')
+    appendDecision(dir, `crew ${slug}: the program manager accepted its tests without a red proof | ${flat(accept.trim()).slice(0, 300)}`)
+    return { ok: true, waived: true, head, record }
+  }
+  const { acceptanceTest, command } = acceptanceFor(dir, slug, crew)
+  const c = { dir, repo, slug, wt, target: settingsOf(repo, dir).target }
+  const t = proofTests(c, command)
+  if (t.touched.length > 0) {
+    const off = t.touched.flatMap((x) => (Array.isArray(x.files) ? x.files.map(String) : []))
+    throw refuse({ ok: false, proved: false, touched: t.touched, why: `files a test-writer landed are not as the engine recorded them: ${off.join(', ')}; the proof runs only what a test-writer landed, so put them back first` })
+  }
+  // a recorded symlink may only point inside the tree
+  for (const x of t.files.filter((y) => y.mode === '120000' && y.blob !== null)) {
+    const to = gitOrFail(wt, ['cat-file', 'blob', x.blob as string])
+    if (path.isAbsolute(to) || /^[A-Za-z]:/.test(to) || path.posix.normalize(path.posix.join(path.posix.dirname(x.path), to.replace(/\\/g, '/'))).split('/')[0] === '..') {
+      throw refuse({ ok: false, proved: false, why: `the recorded file ${x.path} is a symlink that points outside the tree (${to}); the proof does not lay it down` })
+    }
+  }
+  const scratch = `${wt}--red-proof`
+  const drop = (): void => {
+    dropWorktree(repo, scratch)
+    releaseSlot(repo, scratch)
+  }
+  drop()
+  let exit = 1
+  let text = ''
+  let broken: string | undefined // the proof tree could not be made ready: no verdict on the tests
+  let missing: string[] = []
+  let failed: { dir: string; status: number | null; output: string }[] = []
+  try {
+    const add = run(repo, ['worktree', 'add', '--detach', scratch, t.base])
+    if (add.status !== 0) throw usage(`git worktree add failed for the red proof: ${add.err || add.out}`)
+    // No path is removed or written through a symlink: every directory above it in the proof tree must be a real directory.
+    const inTree = (rel: string): void => {
+      const parts = rel.split('/').slice(0, -1)
+      const link = parts.some((_, i) => {
+        try {
+          return lstatSync(path.join(scratch, ...parts.slice(0, i + 1))).isSymbolicLink()
+        } catch {
+          return false
+        }
+      })
+      if (link) throw refuse({ ok: false, proved: false, why: `the proof tree has a symlink above the recorded path ${rel}; nothing is removed or written through it` })
+    }
+    // the removals first, while the tree is still the base's: nothing recorded has been laid down that an unlink could follow
+    const gone = t.files.filter((y) => y.blob === null).map((y) => y.path)
+    for (const rel of gone) {
+      inTree(rel)
+      rmSync(path.join(scratch, rel), { force: true })
+    }
+    for (let i = 0; i < gone.length; i += 100) gitOrFail(scratch, ['update-index', '--force-remove', '--', ...gone.slice(i, i + 100)])
+    // then each file by its recorded mode and blob (an executable, a symlink), never from the crew head
+    const kept = t.files.filter((x) => x.blob !== null && x.mode !== '160000')
+    for (const x of kept) inTree(x.path)
+    for (let i = 0; i < kept.length; i += 100) {
+      const part = kept.slice(i, i + 100)
+      gitOrFail(scratch, ['update-index', '--add', ...part.flatMap((x) => ['--cacheinfo', `${x.mode},${x.blob},${x.path}`])])
+      gitOrFail(scratch, ['checkout-index', '-f', '--', ...part.map((x) => x.path)])
+    }
+    const setup = runWorktreeSetup({ repo, wt: scratch, name: path.basename(scratch), log: `${path.dirname(record)}/red-proof-setup.log` })
+    if (setup !== undefined && !setup.ok) broken = `${setupFailure(setup, scratch)}. The output ends:\n${setup.output}`
+    else if ((failed = installMissingDeps(scratch).filter((i) => i.status !== 0)).length > 0) {
+      // a tree whose dependencies did not install fails for the wrong reason: the acceptance command is not run on it
+      text = failed.map((i) => `npm ci failed in ${i.dir} (exit ${i.status}):\n${i.output}\n`).join('')
+      broken = `the proof tree could not be made ready: npm ci failed in ${failed.map((i) => i.dir).join(', ')}`
+    } else {
+      // every path the command names that the crew head holds must be in the proof tree: a failure for a file that is not there proves nothing
+      const names = command.split(/[\s"'`;&|<>()=]+/).map((n) => n.replace(/^\.\//, '')).filter((n) => n !== '' && !path.isAbsolute(n) && !n.startsWith('-') && !n.split('/').includes('..'))
+      missing = [...new Set([...names.filter((n) => existsSync(`${wt}/${n}`) && statSync(`${wt}/${n}`).isFile() && !existsSync(`${scratch}/${n}`)), ...missingTestFiles(command, scratch)])]
+      const acc = bashRun(scratch, command)
+      exit = acc.exit
+      text = acc.text
+      if (acc.signal !== undefined) broken = `the run was stopped by signal ${acc.signal}`
+    }
+  } finally {
+    drop()
+  }
+  const lines = text.split('\n')
+  if (lines[lines.length - 1] === '') lines.pop()
+  const tail = lines.slice(-40).join('\n')
+  const env = broken ?? (exit === 0 ? undefined : envVerdict(text, exit).env)
+  const known = exit === 0 ? [] : catalogHits(text)
+  const proved = exit !== 0 && env === undefined && missing.length === 0
+  const why = proved ? undefined
+    : env !== undefined ? `the run without the build failed on the environment, not the code, so it proves nothing: ${env}`
+      : missing.length > 0 ? `the acceptance test names a file the proof tree does not hold: ${missing.join(', ')}`
+        : 'the acceptance test passes without the build: on the base tree with only the crew\'s test files it exits 0, so these tests do not test the change'
+  const tests = t.files.filter((x) => x.blob !== null).map((x) => x.path)
+  writeFileSync(record, JSON.stringify({ proved, fingerprint: t.fingerprint, acceptanceTest, command, exit, head: t.head, base: t.base, tests, tail, ...(env === undefined ? {} : { env }), ...(missing.length === 0 ? {} : { missing }), at: new Date().toISOString() }) + '\n')
+  const body = { ok: proved, proved, exit, head: t.head, base: t.base, tests, tail, record, ...(env === undefined ? {} : { env }), ...(missing.length === 0 ? {} : { missing }), ...(known.length === 0 ? {} : { catalog: known }), ...(why === undefined ? {} : { why }) }
+  if (!proved) throw refuse(body)
+  return body
+}
 
 // With --tests-since <sha>, the test files (isTestPath) changed in <sha>..HEAD, so stage.js can fail a stress-fix
 // round that added no regression test. Undefined without the flag, or when the range can't be read (no list, no check).

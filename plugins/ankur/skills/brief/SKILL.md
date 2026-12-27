@@ -118,7 +118,7 @@ Run `node <plugin>/brief/cli.ts check <requirements path>` and fix the file unti
 
 ## Commit requirements.md
 
-Commit the file alone on the target branch: `git switch <target>` if needed, `git add <requirements path>`, check `git status --porcelain`, `git commit -m "docs(req): <goal, short>"`. Log `- HH:MM | requirements R-a..R-b accepted (client brief) | <size> | none | followed`. Crews work in worktrees that see only committed files, so the commit comes before the plan is drafted.
+Commit the file alone on the target branch: `git switch <target>` if needed, `git add <requirements path>`, check `git status --porcelain`, `git commit -m "docs(req): <goal, short>" -m "Ankur-Housekeeping: true"`. Log `- HH:MM | requirements R-a..R-b accepted (client brief) | <size> | none | followed`. Crews work in worktrees that see only committed files, so the commit comes before the plan is drafted.
 
 ## Unattended brief
 

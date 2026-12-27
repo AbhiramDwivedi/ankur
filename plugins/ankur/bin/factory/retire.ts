@@ -7,6 +7,7 @@ import { crewRunsOf, jsonLines, runOf, runsNextTo } from './runs.ts'
 import { crewBranch, run } from './cli.ts'
 import { appendEvent } from './log.ts'
 import { releaseSlot } from '../worktree-setup.ts'
+import { removeWorktree } from './worktree-remove.ts'
 
 // The git worktrees of the repo as {path, branch}.
 export function worktreesOf(repo: string): { path: string; branch: string | undefined; locked: boolean }[] {
@@ -129,7 +130,8 @@ export function retireWorktree(x: RetireCtx, w: Wt, o: { crew: string; run: stri
         // git remove reports it
       }
     }
-    if (run(x.repo, ['worktree', 'remove', w.path]).status !== 0) return 'dirty'
+    // `left`: git let the worktree go and a held file kept the folder; it is noted for the next sweep, and the branch retires now
+    if (removeWorktree(x.repo, w.path) === 'refused') return 'dirty'
   } else run(x.repo, ['worktree', 'prune'])
   // the port slot its setup drew (bin/worktree-setup.ts) is freed now; the worktrees plugin would free it only on /tidy
   releaseSlot(x.repo, w.path)

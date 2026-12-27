@@ -17,7 +17,7 @@ import { logFallbacks, logPassed, recordEscalations, recordRun, recordSpawns, se
 import type { Audit } from './audit.ts'
 import { acceptanceFor, bashRun, cmdCheck } from './check.ts'
 import { concludeFrontmatterMerge } from '../fragments.ts'
-import { cmdOwnsCheck } from './crew.ts'
+import { cmdOwnsCheck, engineBuilt, guardedOf, redProofState } from './crew.ts'
 import { setCrewState } from './decisions.ts'
 import { gateGit, knowledgeConfigRefusal } from './knowledge-cmds.ts'
 import { retireBranch, retireCheckouts, retireWorktree, sweepMembers, worktreesOf } from './retire.ts'
@@ -31,6 +31,7 @@ import { settingsFor, settingsOf } from './settings.ts'
 import { crewRepoOf, resolveCrewRepo } from './crew-repo.ts'
 import { appendDecision, appendEvent } from './log.ts'
 import { rolesWithTypes } from './roles.ts'
+import { removeWorktree } from './worktree-remove.ts'
 
 // The merge step's head rule, failing closed. headVerdict is fail-open for the stop gate (it passes an undefined head
 // or patch, and a plan below v2), so this refuses first when the QC, head or patch is missing, whatever the plan version, and then
@@ -136,9 +137,16 @@ function floorCaptureRefusal(wt: string, dir: string, slug: string, base: string
     return real(a) === real(b)
   }
   if (!same(rec.runDir, dir)) return `live floor captures were taken on ${String(rec.runDir)}, not on this run dir ${flat(dir)}; ${how}`
-  const at = qcText.indexOf(CAPTURE_HEADING)
-  const section = at < 0 ? '' : qcText.slice(at + CAPTURE_HEADING.length).split(/^#{1,6}\s/m)[0] ?? ''
-  const named = new Set([...section.matchAll(/^\s*[-*]\s*`?(?:[^\s`]*[\\/])?(80x24|120|200)\.txt/gm)].map((m) => m[1]))
+  // The heading counts only as a whole line at column 0, and the last one: a typed report's renderer writes that section last, from
+  // the capturesRead field alone, and no line of its free text reaches column 0. A capture counts only as a column-0 bullet that
+  // holds its file name and nothing else, so a heading or a bullet quoted inside a note, a proof or evidence names nothing.
+  // The report is read line by line, split at "\n" alone and matched whole with no multiline regex: such a regex also starts a
+  // line at U+2028 and U+2029, where the renderer and the other readers see none. A line that holds either is never a heading or a bullet.
+  const lines = qcText.replace(/\r/g, '').split('\n').map((l) => (/[\u2028\u2029]/.test(l) ? '' : l))
+  const at = lines.findLastIndex((l) => /^## Live captures read[ \t]*$/.test(l))
+  const rest = at < 0 ? [] : lines.slice(at + 1)
+  const end = rest.findIndex((l) => /^#{1,6}\s/.test(l))
+  const named = new Set((end < 0 ? rest : rest.slice(0, end)).map((l) => /^[-*][ \t]+`?(?:[^\s`]*[\\/])?(80x24|120|200)\.txt`?[ \t]*$/.exec(l)?.[1]).filter((w): w is string => w !== undefined))
   const unread = CAPTURE_WIDTHS.filter((w) => !named.has(w))
   if (unread.length > 0) return `the QC report does not name each capture it read under "${CAPTURE_HEADING}": missing ${unread.map((w) => `${w}.txt`).join(', ')}; the QC engineer reads the captures in ${flat(cdir)} and lists them`
   return undefined
@@ -186,6 +194,18 @@ function mergeCrew(f: Flags, dir: string, repo: string, target: string, crew: Ob
   if (fails > allowance) return { refused: `rework allowance spent: ${fails} QC FAILs, allowance ${allowance}` }
   const red = needRed ? redRecord(dir, slug) : undefined
   if (needRed && (red === undefined || !Number.isInteger(red.exit) || red.exit === 0)) return { refused: 'no red record: the lowest-numbered checks file is missing or has exit 0' }
+  // A crew the engine built (it holds a role record) also needs its red proof, read from disk: the crew's tests fail
+  // without its build for the test files it has now, or the program manager accepted them (red-proof --accept)
+  // The same crews get the engine's tests rule again here, from disk: a guarded test file that is not as a test-writer left it,
+  // or a record that is lost or no longer fits the branch, refuses the merge. Nothing falls back to the commits' own labels.
+  if (engineBuilt(dir, slug)) {
+    const guard = guardedOf({ dir, repo, slug, wt, target })
+    if (guard.unverifiable !== undefined) return { refused: `test protection cannot be verified: ${guard.unverifiable}` }
+    if (guard.touched.length > 0) return { refused: `test files a test-writer owns were changed by another member: ${guard.touched.map((t) => `${String(t.commit).slice(0, 12)} (${t.role}): ${(t.files as string[]).join(', ')}`).join('; ')}` }
+    if (needRed && redProofState({ dir, repo, slug, wt, target }) === 'due') {
+      return { refused: `no red proof: nothing on record shows the crew's tests fail without its build for the test files it has now; run factory red-proof --slug ${slug} through factory heavy, or resume the crew, which runs it` }
+    }
+  }
   if (run(wt, ['rev-parse', `refs/heads/${crewBr}`]).out !== run(wt, ['rev-parse', 'HEAD']).out) return { refused: `the crew worktree is not on branch ${crewBr}` }
   // step 2: resolve the target once, fully qualified (a same-named tag must not win), and merge that commit in, never a rebase
   const targetRef = `refs/heads/${target}`
@@ -252,7 +272,7 @@ function mergeCrew(f: Flags, dir: string, repo: string, target: string, crew: Ob
   for (const w of worktreesOf(repo)) {
     if (w.path === wt || w.branch === undefined || own.has(w.branch) || !w.branch.startsWith(`${crewBr}-`) || w.branch.startsWith(`${crewBr}--`)) continue
     if (longer.some((b) => (w.branch as string).startsWith(`${b}-`))) continue
-    if (run(repo, ['merge-base', '--is-ancestor', `refs/heads/${w.branch}`, `refs/heads/${crewBr}`]).status === 0) run(repo, ['worktree', 'remove', w.path])
+    if (run(repo, ['merge-base', '--is-ancestor', `refs/heads/${w.branch}`, `refs/heads/${crewBr}`]).status === 0) removeWorktree(repo, w.path)
   }
   // the crew's own worktree and branch (ankur-<slug>, or truss-<slug> from an older run) are retired now: the target holds the branch, so nothing is archived // ankur-allow-truss
   const x: RetireCtx = { dir, repo, target, mainTop: worktreesOf(repo)[0]?.path ?? repo }
@@ -411,13 +431,15 @@ function finishRun(f: Flags, held: Map<string, string>): Obj {
   for (const c of results === undefined ? [] : factoryCrews) {
     const res = results.find((r) => r.slug === c.slug)
     if (res === undefined && !inRun.includes(c)) continue
-    if (res !== undefined) setCrewState(dir, String(c.slug), res.state === 'passed' ? 'finished' : 'stopped')
     if (res === undefined) out.stopped.push({ slug: c.slug, tag: null, at: null, why: 'no result for this crew in --result' })
     else if (res.state !== 'passed') {
       const first = String(res.text ?? '').replace(/\r/g, '').split('\n').find((l) => l.trim() !== '')?.trim()
       const why = first === undefined ? `state ${String(res.state)}` : first.length > 300 ? `${first.slice(0, 299)}…` : first
-      out.stopped.push({ slug: c.slug, tag: typeof res.tag === 'string' ? res.tag : null, at: typeof res.at === 'string' ? res.at : null, why })
-    }
+      const stop = { tag: typeof res.tag === 'string' ? res.tag : null, at: typeof res.at === 'string' ? res.at : null, why }
+      out.stopped.push({ slug: c.slug, ...stop })
+      // the stop is kept with the crew's state, so run-status can say what the crew waits on after this output is gone
+      setCrewState(dir, String(c.slug), 'stopped', stop)
+    } else setCrewState(dir, String(c.slug), 'finished')
   }
 
   if (results === undefined) {

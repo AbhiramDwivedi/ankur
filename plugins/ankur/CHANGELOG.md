@@ -2,6 +2,35 @@
 
 Newest first. The [README](README.md) covers what Ankur does and how to use it. The plugin was called truss before 0.36.0 and foundry before 0.12.0; entries below 0.36.0 use the old names. <!-- ankur-allow-truss --> Since 0.27.0, every entry uses the role names of the project manager rename: the project manager leads a crew, and the program manager (PM) is the main session.
 
+## 0.51.0 (2026-12-27)
+
+Tests a builder can't touch, runs that survive a compaction or a kill, and a PR without Ankur's own files.
+
+**Quality**
+
+- **Builders can't change the tests they are judged by.** Ankur records every file the test-writer lands, and a crew can't pass review or merge when one differs. Before the review, those tests also run against the code as it was: tests that already pass there prove nothing, and the crew goes back.
+- **Reviews are read from fields, not prose.** The QC engineer answers in a fixed form. An incomplete or contradictory answer counts as no verdict, never as a pass.
+- **Crews use your project's test runner.** A Python project's crew is told to run `pytest`, or whatever your project names, and never `node --test`.
+
+**Long and unattended runs**
+
+- **A run picks up where it was.** After a compaction or a resume, the session gets a note built from the run's files: the phase, each crew's state and what comes next. `factory run-status` prints the same.
+- **No crew starts with the gates off.** When Ankur's hooks are not loaded, `start` refuses and says why. If it refuses in a healthy session, start Claude Code with `ANKUR_ALLOW_NO_GATES=1` and report it.
+- **The next run cleans up after a killed one.** `--next` clears the dead session's unattended flag, puts its item back in the queue, and stops the test processes Ankur started for it. A session counts as dead after five minutes of silence. `factory sweep` does the same on demand.
+- **Test workers fit the free memory.** With 5 GB free on 12 cores, a suite starts 4 workers instead of one per core. Limits you or the project set stay.
+- **Worktrees are removed whole.** A file Windows holds open no longer leaves half a folder behind.
+- **A headless run ends with what to paste.** The report holds the command that opens a session with Ankur loaded, and the approve and reject lines to type there. An unattended run no longer asks about a drafted persona.
+
+**Pull requests**
+
+- **Ankur's own files stay out of your PR.** `factory pr-branch` makes a branch with the project's changes only. The config, requirements and personas Ankur commits stay on your target branch, unless the PR's base already holds them.
+
+**Measuring a run**
+
+- **`factory scorecard`** shows what a run delivered, how often work was redone, and its time and cost.
+
+Update with `claude plugin marketplace update ankur`, then `claude plugin update ankur@ankur`, then restart Claude Code.
+
 ## 0.50.4 (2026-12-22)
 
 One session started in a parent folder of repos now plans and builds the whole run.

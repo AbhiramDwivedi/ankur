@@ -268,7 +268,9 @@ export function extractSession(sessionDir: string, catalog: Catalog): Extract {
             }
           }
           const fail = cands.find(c => hasLine(c, 'VERDICT: FAIL'))
-          if (fail !== undefined) add('qcFail', line, { agent, ts, quote: 'VERDICT: FAIL' })
+          // a QC of a Workflow run answers through a schema: its result is an object whose `verdict` field is the verdict line
+          const typedFail = isObj(res) && res.verdict === 'FAIL' && Array.isArray(res.findings)
+          if (fail !== undefined || typedFail) add('qcFail', line, { agent, ts, quote: 'VERDICT: FAIL' })
           // the task name is a label the crew chose, not a result: it never counts as a recurrence
           hitLines(line, stringsIn(isObj(res) ? Object.fromEntries(Object.entries(res).filter(([k]) => k !== 'task')) : res))
         }

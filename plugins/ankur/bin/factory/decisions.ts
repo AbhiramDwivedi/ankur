@@ -66,13 +66,16 @@ export function followUpsOf(dir: string, slug: string): string[] {
   }
   return out
 }
-export function setCrewState(dir: string, slug: string, state: 'finished' | 'stopped' | null): void {
+// `stop` is what a stopped crew stopped on (its tag, the task or step, the first line of the stop text), kept so `run-status` can
+// say it after the session that read the result is gone.
+export type CrewStop = { tag: string | null; at: string | null; why: string | null }
+export function setCrewState(dir: string, slug: string, state: 'finished' | 'stopped' | null, stop?: CrewStop): void {
   const p = `${CREW_STATE(dir, slug)}/state.json`
   try {
     if (state === null) rmSync(p, { force: true })
     else {
       mkdirSync(CREW_STATE(dir, slug), { recursive: true })
-      writeFileSync(p, JSON.stringify({ state }) + '\n')
+      writeFileSync(p, JSON.stringify({ state, ...(state === 'stopped' && stop !== undefined ? { stop } : {}) }) + '\n')
     }
   } catch {
     // a failed write only means decisions still reads the plan's status for this crew
