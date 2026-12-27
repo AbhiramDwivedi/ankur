@@ -367,7 +367,7 @@ function entriesAt(wt: string, rev: string, paths: string[]): Map<string, Entry>
 function autoMerge(wt: string, p1: string, p2: string): { tree: string; conflicted: Set<string> } | undefined {
   const r = run(wt, ['-c', 'core.quotepath=off', 'merge-tree', '--write-tree', '--name-only', '--no-messages', p1, p2])
   const [tree = '', ...files] = r.out.split('\n').map((l) => l.trim()).filter(Boolean)
-  return (r.status === 0 || r.status === 1) && /^[0-9a-f]{40,64}$/.test(tree) ? { tree, conflicted: new Set(files) } : undefined
+  return (r.status === 0 || r.status === 1) && /^[0-9a-f]{40,64}$/.test(tree) ? { tree, conflicted: new Set(files.map(gitPath)) } : undefined
 }
 // How the files a merge may speak for must read once `tip` is merged into `at`, a head whose recorded files are all in order.
 // A tester's merge speaks for every path its branch changed: git's own merge of the two commits for that path, mode and blob;
@@ -460,10 +460,15 @@ function testGlobsOf(repo: string): string[] {
 // Product code, for the engine's role rule: a file with a code extension that is no test and no doc and not under .claude/, the
 // notion sourceChangesOf (check.ts) has of a source file. A manifest, a config in JSON or YAML and a doc are not product code.
 const CODE_EXT = /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|kts|rb|php|cs|c|cc|cpp|h|hpp|swift|scala|vue|svelte|sh|sql)$/
+// A path as git prints it on a line of its own: one with a quote, a backslash or a control character comes in double quotes with C
+// escapes, even under core.quotepath=off. Read as it stands, `"src/a\"b.ts"` has no code extension and matches no recorded file.
+const ESCAPES: Record<string, string> = { a: '\x07', b: '\b', t: '\t', n: '\n', v: '\v', f: '\f', r: '\r' }
+export const gitPath = (s: string): string =>
+  s.length > 1 && s.startsWith('"') && s.endsWith('"') ? s.slice(1, -1).replace(/\\([0-7]{3}|.)/g, (_, e: string) => (e.length === 3 ? String.fromCharCode(parseInt(e, 8)) : ESCAPES[e] ?? e)) : s
 // `git diff --name-status -M a b` as entries: the status (R keeps its score), the old path and the new one.
 function changesOf(wt: string, a: string, b: string): { st: string; from: string; to: string }[] {
   return gitOrFail(wt, ['-c', 'core.quotepath=off', 'diff', '--name-status', '-M', a, b]).split('\n').filter((l) => l.trim() !== '').map((l) => {
-    const [st = '', p1 = '', p2 = ''] = l.split('\t')
+    const [st = '', p1 = '', p2 = ''] = l.split('\t').map(gitPath)
     return { st, from: p1, to: st.startsWith('R') || st.startsWith('C') ? p2 : p1 }
   })
 }
@@ -476,7 +481,7 @@ function roleBreach(c: { repo: string; wt: string }, tip: string, role: string, 
   if (role === 'tester') {
     const isTest = testFileRule(c.repo)
     const own = testerFiles.split(',').map((g) => g.trim()).filter(Boolean)
-    return paths.filter((p) => CODE_EXT.test(p) && !isTest(p) && !/^(docs?|\.claude)\//.test(p) && !own.some((g) => owned(p, g)))
+    return paths.filter((p) => CODE_EXT.test(p) && (p.includes('\\') || !isTest(p)) && !/^(docs?|\.claude)\//.test(p) && !own.some((g) => owned(p, g)))
   }
   const recorded = new Set(guard.tests)
   return paths.filter((p) => recorded.has(p))
@@ -618,9 +623,10 @@ export function cmdOwnsExtend(f: Flags): Obj {
   appendDecision(dir, `${slug} owns extended by ${glob.replace(/\s+/g, ' ').replace(/\|/g, '/').trim()} | ${reason}`)
   return done
 }
-// path.matchesGlob's `**` skips dot segments; an owned `**` covers them.
+// path.matchesGlob's `**` skips dot segments; an owned `**` covers them. `file` comes from git, which
+// separates with `/` on every system: a backslash is part of a name, so `src\evil.ts` is a file in the root and under no `src/**`.
 function owned(file: string, g: string): boolean {
-  file = file.replace(/\\/g, '/')
+  if (file.includes('\\')) return false
   g = g.replace(/\\/g, '/')
   if (g.endsWith('/')) g += '**' // a bare directory entry means dir/**
   if (path.matchesGlob(file, g)) return true
@@ -644,7 +650,7 @@ export function ownsOutside(c: { dir: string; repo: string; slug: string; wt: st
   const crew = loadPlan(c.dir).crews.find((x: Obj) => isObj(x) && x.slug === c.slug)
   if (crew === undefined) throw usage(`no crew ${c.slug} in the plan`)
   const owns: string[] = Array.isArray(crew.owns) ? crew.owns.filter((g: unknown) => typeof g === 'string') : []
-  const files = gitOrFail(c.wt, ['-c', 'core.quotepath=off', 'diff', '--no-renames', '--name-only', `${baseOf(c.wt, c.target)}...HEAD`]).split('\n').filter(Boolean)
+  const files = gitOrFail(c.wt, ['-c', 'core.quotepath=off', 'diff', '--no-renames', '--name-only', `${baseOf(c.wt, c.target)}...HEAD`]).split('\n').filter(Boolean).map(gitPath)
   const allowed = knowledgeDocs(c)
   const outside = files.filter((file) => !owns.some((g) => owned(file, g)) && !allowed.has(file))
   // the files the exemption let through: changed, outside the crew's owns, and exempt (sorted, so the report is stable)
@@ -660,7 +666,7 @@ export function cmdOwnsCheck(f: Flags): Obj {
   // exactly as before and changes nothing in plan.json. A file joins when the crew diff adds it (absent at the base), isTestPath
   // or a `testGlobs` glob calls it a test, no other crew's owns covers it, and its name holds no glob character (the join adds the
   // file name as an owns glob, which such a name would not match literally). The write is cmdOwnsExtend's: plan lock, added once.
-  const added = new Set(gitOrFail(c.wt, ['-c', 'core.quotepath=off', 'diff', '--no-renames', '--diff-filter=A', '--name-only', `${baseOf(c.wt, c.target)}...HEAD`]).split('\n').filter(Boolean))
+  const added = new Set(gitOrFail(c.wt, ['-c', 'core.quotepath=off', 'diff', '--no-renames', '--diff-filter=A', '--name-only', `${baseOf(c.wt, c.target)}...HEAD`]).split('\n').filter(Boolean).map(gitPath))
   let globs: string[] = []
   try {
     const g = configOf(c.repo).testGlobs
@@ -1021,7 +1027,7 @@ function byTrailers(c: GuardCtx, end: string, also?: string): Guard {
     const [first = '', ...rest] = b.split('\n')
     const [sha = '', roles = ''] = first.split(' ')
     const entries = rest.filter((l) => l.trim() !== '').map((l) => {
-      const [st = '', p1 = '', p2 = ''] = l.split('\t')
+      const [st = '', p1 = '', p2 = ''] = l.split('\t').map(gitPath)
       return { st, from: p1, to: st.startsWith('R') || st.startsWith('C') ? p2 : p1 }
     })
     return { sha, roles: roles.split(',').map((r) => r.trim()).filter(Boolean), entries }

@@ -2,6 +2,15 @@
 
 Newest first. The [README](README.md) covers what Ankur does and how to use it. The plugin was called truss before 0.36.0 and foundry before 0.12.0; entries below 0.36.0 use the old names. <!-- ankur-allow-truss --> Since 0.27.0, every entry uses the role names of the project manager rename: the project manager leads a crew, and the program manager (PM) is the main session.
 
+## 0.51.1 (2026-12-27)
+
+Two checks now hold for unusual file names too.
+
+- **A quote or backslash in a file name no longer hides a file.** Git prints such names in quotes, and Ankur read them that way, so a test-writer could have added product code under one without being refused.
+- **A backslash in a name is never read as a folder.** A file in the repo root named `src\evil.ts` doesn't count as part of `src/`, so no crew owns it and the merge is refused.
+
+Update with `claude plugin marketplace update ankur`, then `claude plugin update ankur@ankur`, then restart Claude Code.
+
 ## 0.51.0 (2026-12-27)
 
 Tests a builder can't touch, runs that survive a compaction or a kill, and a PR without Ankur's own files.
